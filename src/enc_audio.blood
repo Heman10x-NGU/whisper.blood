@@ -1,0 +1,31 @@
+/// Encoders for the kernels in `audio.metal`.
+namespace wb
+
+@derive(Copy)
+pub struct AudioPipes { priv unfold: Pipe, priv mel_log: Pipe }
+
+pub fn AudioPipes.open(g: Gpu, l: Lanes) -> AudioPipes needs { GpuSys } fails { GpuError } {
+    AudioPipes { unfold: g.pipeline("pcm_unfold", l.consts(false, false))?, mel_log: g.pipeline("mel_log", l.consts(false, false))? }
+}
+
+/// Frames `first` to `first + n` of the PCM at `pcm` into x [n, 416], and their energies into
+/// `energy` (u64 per file frame, indexed from the start of the file).
+pub fn AudioPipes.enc_unfold(p: AudioPipes, e: Enc, pcm: At, x: At, energy: At, first: u32, n: u32, n_samples: u32) needs { GpuSys } fails { GpuError } {
+    e.pipe(p.unfold)?
+    e.buf(0, pcm.buf, pcm.off)?
+    e.buf(1, x.buf, x.off)?
+    e.buf(2, energy.buf, energy.off)?
+    e.params(3, [first, n, n_samples, 416u32])?
+    e.dispatch([7u32, (n + 3) / 4, 1u32], [64u32, 4u32, 1u32])?
+}
+
+/// spec [n, 402] to logmel [file frame, 80] and the per-frame maximum `fmax`.
+pub fn AudioPipes.enc_mel_log(p: AudioPipes, e: Enc, spec: At, filters: At, logmel: At, fmax: At, first: u32, n: u32) needs { GpuSys } fails { GpuError } {
+    e.pipe(p.mel_log)?
+    e.buf(0, spec.buf, spec.off)?
+    e.buf(1, filters.buf, filters.off)?
+    e.buf(2, logmel.buf, logmel.off)?
+    e.buf(3, fmax.buf, fmax.off)?
+    e.params(4, [first, n, 0u32, 0u32])?
+    e.dispatch([n, 1u32, 1u32], [128u32, 1u32, 1u32])?
+}

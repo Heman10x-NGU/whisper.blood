@@ -1,0 +1,108 @@
+/// Plain text, SRT, and JSON output of a transcript (PLAN.md 6.4).
+namespace wb
+
+/// Wall times of a whole run, in nanoseconds.
+pub struct RunTimes { pub load_ns: u64, pub mel_ns: u64, pub encode_ns: u64, pub decode_ns: u64, pub total_ns: u64 }
+
+priv fn pad(v: u64, width: u64) -> str {
+    let s = "$v"
+    let out: str = ""
+    for _i in s.len()..width { out.push("0") }
+    out.push(s)
+    out
+}
+
+/// `frames` (10 ms each) as seconds with 2 decimals.
+priv fn secs(frames: u32) -> str { "${frames / 100}.${pad((frames % 100).to_u64(), 2)}" }
+
+/// `frames` as an SRT time, HH:MM:SS,mmm.
+priv fn srt_time(frames: u32) -> str {
+    let ms = frames.to_u64() * 10
+    "${pad(ms / 3600000, 2)}:${pad(ms / 60000 % 60, 2)}:${pad(ms / 1000 % 60, 2)},${pad(ms % 1000, 3)}"
+}
+
+priv fn ms3(ns: u64) -> str { std.text.fmt_f64_fixed(ns.to_f64() / 1000000.0, 3) }
+
+/// The text of a segment, without leading or trailing spaces.
+priv fn seg_text(v: Vocab, tokens: [u32]) -> Vec<u8> {
+    let raw: Vec<u8> = []
+    for t in tokens { v.push_token(t, mut raw) }
+    let a: u64 = 0
+    let b = raw.len()
+    while a < b && raw[a] == 32u8 { a += 1 }
+    while b > a && raw[b - 1] == 32u8 { b -= 1 }
+    raw.slice(a, b)
+}
+
+priv fn push_str(mut out: Vec<u8>, s: str) {
+    for b in std.bytes.of_str(s) { out.push(b) }
+}
+
+/// One line per segment with text, in lane order.
+pub fn text_out(v: Vocab, tr: Transcript) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for l in tr.lanes {
+        for s in l.segments {
+            let t = seg_text(v, s.tokens)
+            if t.len() == 0 { continue }
+            for b in t { out.push(b) }
+            out.push(10u8)
+        }
+    }
+    out
+}
+
+/// SubRip subtitles: one numbered cue per segment with text.
+pub fn srt_out(v: Vocab, tr: Transcript) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let k: u64 = 0
+    for l in tr.lanes {
+        for s in l.segments {
+            let t = seg_text(v, s.tokens)
+            if t.len() == 0 { continue }
+            k += 1
+            push_str(mut out, "$k\n${srt_time(s.start)} --> ${srt_time(s.end)}\n")
+            for b in t { out.push(b) }
+            push_str(mut out, "\n\n")
+        }
+    }
+    out
+}
+
+priv fn tokens_json(tokens: [u32]) -> str {
+    let s: str = "["
+    for i in 0u64..tokens.len() {
+        if i > 0 { s.push(", ") }
+        s.push("${tokens[i]}")
+    }
+    s.push("]")
+    s
+}
+
+/// The fields of tests/ref_lanes.py, plus timings in milliseconds.
+pub fn json_out(tr: Transcript, rt: RunTimes) -> Vec<u8> {
+    let s: str = "{\"windows\": ["
+    for i in 0u64..tr.windows.len() {
+        let w = tr.windows[i]
+        if i > 0 { s.push(", ") }
+        s.push("{\"lane\": ${w.lane}, \"first_frame\": ${w.first_frame}, \"n_frames\": ${w.n_frames}, \"tokens\": ${tokens_json(w.tokens)}, ")
+        s.push("\"avg_logprob\": ${std.text.fmt_f32_sci(w.avg_logprob, 8)}, \"no_speech\": ${std.text.fmt_f32_sci(w.no_speech, 8)}}")
+    }
+    s.push("], \"segments\": [")
+    let first = true
+    for l in tr.lanes {
+        for g in l.segments {
+            if !first { s.push(", ") }
+            first = false
+            s.push("[${secs(g.start)}, ${secs(g.end)}, ${tokens_json(g.tokens)}]")
+        }
+    }
+    s.push("], \"timings\": {\"load_ms\": ${ms3(rt.load_ns)}, \"mel_ms\": ${ms3(rt.mel_ns)}, \"encode_ms\": ${ms3(rt.encode_ns)}, ")
+    s.push("\"decode_ms\": ${ms3(rt.decode_ns)}, \"total_ms\": ${ms3(rt.total_ns)}, \"rounds\": ${tr.times.rounds}}}\n")
+    std.bytes.of_str(s)
+}
+
+/// The --stats lines for standard error.
+pub fn stats_text(tr: Transcript, rt: RunTimes) -> str {
+    "load ${ms3(rt.load_ns)} ms, mel ${ms3(rt.mel_ns)} ms, encode ${ms3(rt.encode_ns)} ms, decode ${ms3(rt.decode_ns)} ms, total ${ms3(rt.total_ns)} ms, ${tr.lanes.len()} lanes, ${tr.windows.len()} windows, ${tr.times.rounds} rounds"
+}

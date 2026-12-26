@@ -1,0 +1,51 @@
+/// Log-mel spectrogram (PLAN.md 6.1), matching OpenAI's log_mel_spectrogram(audio, 80,
+/// padding=480000) up to the global maximum `gmax`.
+namespace wb
+
+/// Frames per dispatch group, so the scratch buffers stay near 5 MB.
+priv const MEL_GROUP: u32 = 3000
+
+/// `buf` holds log10 mel values [n_frames + 2, 80] before normalizing; `energy` is per frame.
+pub struct Mel { pub buf: Buf, pub n_frames: u32, pub gmax: f32, pub energy: Vec<u64>, pub span: GpuSpan }
+
+pub fn Mel.run(g: Gpu, m: Model, w: Wav, l: Lanes) -> Mel needs { GpuSys } fails { GpuError } {
+    let n = w.n_samples / 160
+    // Frames n and n + 1 can still overlap the last samples; OpenAI's maximum includes them.
+    // Frame t overlaps the audio while 160 t - 200 <= n_samples - 1.
+    let n_ext = if w.n_samples == 0 { 1u32 } else { ((w.n_samples.to_u64() + 199) / 160 + 1).to_u32() }
+    let logmel = g.buffer(n_ext.to_u64() * 80 * 4)?
+    let energy = g.buffer(n_ext.to_u64() * 8)?
+    let fmax = g.buffer(n_ext.to_u64() * 4)?
+    let rows = if n_ext < MEL_GROUP { n_ext } else { MEL_GROUP }
+    let x = g.buffer(rows.to_u64() * 416 * 4)?
+    let spec = g.buffer(rows.to_u64() * 402 * 4)?
+    let audio = AudioPipes.open(g, l)?
+    let mm = EncMatmulPipes.open(g, l)?
+    let pcm = At { buf: w.buf, off: w.data_off }
+    let e = g.begin()?
+    let first: u32 = 0
+    while first < n_ext {
+        let k = if n_ext - first < MEL_GROUP { n_ext - first } else { MEL_GROUP }
+        audio.enc_unfold(e, pcm, At { buf: x, off: 0 }, At { buf: energy, off: 0 }, first, k, w.n_samples)?
+        e.barrier()?
+        mm.enc_f32(e, m.weights, m.dft, At { buf: x, off: 0 }, At { buf: spec, off: 0 }, k)?
+        e.barrier()?
+        audio.enc_mel_log(e, At { buf: spec, off: 0 }, At { buf: m.weights, off: m.filters }, At { buf: logmel, off: 0 }, At { buf: fmax, off: 0 }, first, k)?
+        e.barrier()?
+        first += k
+    }
+    e.submit()?
+    let span = e.wait()?
+    let fb: Vec<u8> = Vec.filled(n_ext.to_u64() * 4, 0u8)
+    fmax.read(0, mut fb)?
+    let gmax = std.f32.from_bits(std.bytes.load_u32_le(fb, 0))
+    for i in 1u64..n_ext.to_u64() {
+        let v = std.f32.from_bits(std.bytes.load_u32_le(fb, 4 * i))
+        if v > gmax { gmax = v }
+    }
+    let eb: Vec<u8> = Vec.filled(n.to_u64() * 8, 0u8)
+    if n > 0 { energy.read(0, mut eb)? }
+    let en: Vec<u64> = []
+    for i in 0u64..n.to_u64() { en.push(std.bytes.load_u32_le(eb, 8 * i).to_u64() | (std.bytes.load_u32_le(eb, 8 * i + 4).to_u64() << 32)) }
+    Mel { buf: logmel, n_frames: n, gmax: gmax, energy: en, span: span }
+}

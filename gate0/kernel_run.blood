@@ -1,0 +1,144 @@
+/// `gate0_run kernel NAME DIR`: runs one M0 kernel on the inputs that `tests/kernel_cases.py`
+/// wrote to DIR, and writes DIR/out.bin. The words of DIR/params.bin are listed in
+/// `tests/kernel_cases.py`. Every output buffer starts as quiet NaN, so a value the kernel never
+/// wrote fails the check.
+namespace gate0
+
+priv fn words(g: wb.Gpu, dir: str) -> Vec<u32> needs { wb.GpuSys } fails { wb.GpuError } {
+    let n: u64 = 0
+    let b = g.map_file("$dir/params.bin", mut n)?
+    let bytes: Vec<u8> = Vec.filled(n, 0u8)
+    b.read(0, mut bytes)?
+    let out: Vec<u32> = []
+    for i in 0u64..(n / 4) { out.push(std.bytes.load_u32_le(bytes, i * 4)) }
+    out
+}
+
+/// The bytes of DIR/NAME.
+pub fn read_file(g: wb.Gpu, path: str) -> Vec<u8> needs { wb.GpuSys } fails { wb.GpuError } {
+    let n: u64 = 0
+    let src = g.map_file(path, mut n)?
+    let bytes: Vec<u8> = Vec.filled(n, 0u8)
+    src.read(0, mut bytes)?
+    bytes
+}
+
+/// A writable GPU buffer of at least `min_len` bytes that starts with the bytes of DIR/NAME and
+/// is zero after them.
+priv fn load(g: wb.Gpu, dir: str, name: str, min_len: u64) -> wb.Buf needs { wb.GpuSys } fails { wb.GpuError } {
+    let bytes = read_file(g, "$dir/$name")?
+    let len = if bytes.len() > min_len { bytes.len() } else { min_len }
+    let b = g.buffer(len)?
+    b.write(0, bytes)?
+    b
+}
+
+/// A buffer of `len` bytes filled with quiet NaN.
+pub fn blank(g: wb.Gpu, len: u64) -> wb.Buf needs { wb.GpuSys } fails { wb.GpuError } {
+    let b = g.buffer(len)?
+    nan_fill(b, len)?
+    b
+}
+
+pub fn nan_fill(b: wb.Buf, len: u64) needs { wb.GpuSys } fails { wb.GpuError } {
+    let bytes: Vec<u8> = []
+    for _i in 0u64..(len / 4) { bytes.push_u32_le(0x7FC00000u32) }
+    b.write(0, bytes)?
+}
+
+pub fn dump(b: wb.Buf, off: u64, len: u64, path: str) needs { wb.GpuSys, std.sys.Fs } fails { wb.GpuError } {
+    let bytes: Vec<u8> = Vec.filled(len, 0u8)
+    b.read(off, mut bytes)?
+    std.sys.Fs.write(path, bytes) catch { std.sys.IoError { .. } => fail wb.GpuError { message: "cannot write $path" } }
+}
+
+pub fn at(b: wb.Buf) -> wb.At { wb.At { buf: b, off: 0 } }
+
+pub fn finish(e: wb.Enc) needs { wb.GpuSys } fails { wb.GpuError } {
+    e.submit()?
+    let _ = e.wait()?
+}
+
+/// Words: n_in, n_out, n_rows, row_bytes, bias, gelu. w.bin, x.bin, b.bin -> out.bin.
+priv fn run_mm(g: wb.Gpu, l: wb.Lanes, w: Vec<u32>, dir: str, name: str) needs { wb.GpuSys, std.sys.Fs } fails { wb.GpuError } {
+    if w.len() < 6 { fail wb.GpuError { message: "$name needs 6 words" } }
+    let n_in = w[0]
+    let n_out = w[1]
+    let n_rows = w[2]
+    // Weights, then the bias at the next multiple of 256, in one buffer.
+    let wbytes = read_file(g, "$dir/w.bin")?
+    let bbytes = read_file(g, "$dir/b.bin")?
+    let boff = (wbytes.len() + 255) / 256 * 256
+    let weights = g.buffer(boff + bbytes.len())?
+    weights.write(0, wbytes)?
+    weights.write(boff, bbytes)?
+    let m = wb.Mat { off: 0, n_in: n_in, n_out: n_out, row_bytes: w[3], bias: if w[4] == 1 { .Some(boff) } else { .None } }
+    let rows_alloc = if n_rows < 8 { 8u64 } else { n_rows.to_u64() }
+    let x = load(g, dir, "x.bin", rows_alloc * n_in.to_u64() * 4)?
+    let len = n_rows.to_u64() * n_out.to_u64() * 4
+    let out = blank(g, len)?
+    let e = g.begin()?
+    let gelu = w[5] == 1
+    if name == "mm_enc_f16" {
+        wb.EncMatmulPipes.open(g, l)?.enc(e, weights, m, at(x), at(out), n_rows, gelu)?
+    } else if name == "mm_enc_f32" {
+        wb.EncMatmulPipes.open(g, l)?.enc_f32(e, weights, m, at(x), at(out), n_rows)?
+    } else if name == "mm_dec_f16_r8" {
+        wb.DecMatmulPipes.open(g, l)?.enc_r8(e, weights, m, at(x), at(out), n_rows, gelu)?
+    } else {
+        if n_rows != 1 { fail wb.GpuError { message: "mm_dec_f16_r1 takes 1 row, got $n_rows" } }
+        wb.DecMatmulPipes.open(g, l)?.enc(e, weights, m, at(x), at(out), n_rows, gelu)?
+    }
+    finish(e)?
+    dump(out, 0, len, "$dir/out.bin")?
+}
+
+/// Words: n_tok, n_heads, n_win. q.bin, k.bin, v.bin -> out.bin.
+priv fn run_enc_attn(g: wb.Gpu, l: wb.Lanes, w: Vec<u32>, dir: str) needs { wb.GpuSys, std.sys.Fs } fails { wb.GpuError } {
+    let len = w[0].to_u64() * w[1].to_u64() * 64 * w[2].to_u64() * 4
+    let q = load(g, dir, "q.bin", 0)?
+    let k = load(g, dir, "k.bin", 0)?
+    let v = load(g, dir, "v.bin", 0)?
+    let out = blank(g, len)?
+    let e = g.begin()?
+    wb.EncAttnPipes.open(g, l)?.enc(e, at(q), at(k), at(v), at(out), w[0], w[1], w[2])?
+    finish(e)?
+    dump(out, 0, len, "$dir/out.bin")?
+}
+
+/// Words: n_heads, cap, n_layers, layer, n_slots, n_rows, threads.
+/// q.bin, k.bin, v.bin, slot.bin, len.bin -> out.bin.
+priv fn run_dec_attn(g: wb.Gpu, l: wb.Lanes, w: Vec<u32>, dir: str) needs { wb.GpuSys, std.sys.Fs } fails { wb.GpuError } {
+    let h = w[0]
+    let cap = w[1]
+    let layer_elems = h * cap * 64
+    let rows = w[5]
+    let len = rows.to_u64() * h.to_u64() * 64 * 4
+    let q = load(g, dir, "q.bin", 0)?
+    let k = load(g, dir, "k.bin", 0)?
+    let v = load(g, dir, "v.bin", 0)?
+    let slots = load(g, dir, "slot.bin", 0)?
+    let lens = load(g, dir, "len.bin", 0)?
+    let out = blank(g, len)?
+    let off = 2 * w[3].to_u64() * layer_elems.to_u64()
+    let e = g.begin()?
+    wb.DecAttnPipes.open(g, l)?.enc(e, at(q), wb.At { buf: k, off: off }, wb.At { buf: v, off: off }, at(out), at(slots), at(lens), h, cap, w[2] * layer_elems, rows, w[6])?
+    finish(e)?
+    dump(out, 0, len, "$dir/out.bin")?
+}
+
+pub fn run_kernel(name: str, dir: str) needs { wb.GpuSys, std.sys.Stdio, std.sys.Fs } fails { wb.GpuError } {
+    let g = wb.Gpu.open()?
+    let l = wb.Lanes.probe(g)?
+    let w = words(g, dir)?
+    match name {
+        "mm_enc_f16" => run_mm(g, l, w, dir, name)?
+        "mm_enc_f32" => run_mm(g, l, w, dir, name)?
+        "mm_dec_f16_r8" => run_mm(g, l, w, dir, name)?
+        "mm_dec_f16_r1" => run_mm(g, l, w, dir, name)?
+        "enc_attn" => run_enc_attn(g, l, w, dir)?
+        "dec_attn" => run_dec_attn(g, l, w, dir)?
+        _ => fail wb.GpuError { message: "unknown kernel $name" }
+    }
+    std.sys.Stdio.eprintln("kernel $name ok")
+}

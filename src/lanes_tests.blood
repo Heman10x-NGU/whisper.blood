@@ -1,0 +1,85 @@
+namespace wb
+
+// Expected values come from apply_window in tests/ref_lanes.py on the same inputs.
+
+priv fn lane_at(seek: u32) -> Lane { Lane { id: 0, seek: seek, end: 50000, segments: [] } }
+
+priv fn seg_is(s: Segment, start: u32, end: u32, tokens: [u32]) -> bool {
+    if s.start != start || s.end != end || s.tokens.len() != tokens.len() { return false }
+    for i in 0u64..tokens.len() {
+        if s.tokens[i] != tokens[i] { return false }
+    }
+    true
+}
+
+priv fn after(tokens: [u32], no_speech: f32, avg: f32) -> Lane {
+    let l = lane_at(100)
+    apply_window(mut l, 1100, tokens, avg, no_speech)
+    l
+}
+
+test "a window with no tokens is one empty segment over the whole window" {
+    let e: Vec<u32> = []
+    let l = after(e, 0.1, -0.2)
+    assert l.seek == 1200
+    assert l.segments.len() == 1
+    let none: Vec<u32> = []
+    assert seg_is(l.segments[0], 100, 1200, none)
+}
+
+test "a window with one text token" {
+    let l = after([843], 0.1, -0.2)
+    assert l.seek == 1200
+    assert l.segments.len() == 1
+    assert seg_is(l.segments[0], 100, 1200, [843])
+}
+
+test "a window with one timestamp token" {
+    let none: Vec<u32> = []
+    let a = after([50363], 0.1, -0.2)
+    assert a.seek == 1200
+    assert seg_is(a.segments[0], 100, 1200, none)
+    let b = after([50413], 0.1, -0.2)
+    assert b.seek == 1200
+    assert seg_is(b.segments[0], 100, 200, none)
+}
+
+test "a timestamp pair and a single final timestamp end at the window" {
+    let l = after([50363, 843, 50400, 50400, 523, 50450], 0.1, -0.2)
+    assert l.seek == 1200
+    assert l.segments.len() == 2
+    assert seg_is(l.segments[0], 100, 174, [843])
+    assert seg_is(l.segments[1], 174, 274, [523])
+}
+
+test "without a final timestamp, seek moves to the last pair" {
+    let l = after([50363, 843, 50400, 50400, 523], 0.1, -0.2)
+    assert l.seek == 174
+    assert l.segments.len() == 1
+    assert seg_is(l.segments[0], 100, 174, [843])
+}
+
+test "a pair at time 0 still moves seek by one frame" {
+    let l = after([50363, 843, 50363, 50363], 0.1, -0.2)
+    assert l.seek == 101
+    assert seg_is(l.segments[0], 100, 100, [843])
+}
+
+test "a silent, unsure window is skipped" {
+    let l = after([843], 0.7, -1.5)
+    assert l.seek == 1200
+    assert l.segments.len() == 0
+}
+
+test "cuts: short audio is one lane, long audio cuts at the quietest frame" {
+    let short: Vec<u64> = Vec.filled(5999, 7u64)
+    let c = plan_cuts(short, 8)
+    assert c.len() == 2 && c[0] == 0 && c[1] == 5999
+    // 6000 frames: 2 lanes, the even split is 3000, and frames 3200 to 3219 are silent.
+    let e: Vec<u64> = Vec.filled(6000, 7u64)
+    for k in 3200u64..3220 { e[k] = 0 }
+    let d = plan_cuts(e, 8)
+    assert d.len() == 3 && d[1] == 3210 && d[2] == 6000
+    let one = plan_cuts(e, 1)
+    assert one.len() == 2 && one[1] == 6000
+}

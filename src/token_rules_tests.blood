@@ -1,0 +1,42 @@
+namespace wb
+
+priv fn same4(a: [u32; 4], b: [u32; 4]) -> bool { a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3] }
+
+test "nothing sampled: timestamps up to 1.00 s only" {
+    let e: Vec<u32> = []
+    assert same4(next_ranges(e), [0, 0, 50363, 50414])
+}
+
+test "a lone timestamp, or one after a timestamp, must be followed by text" {
+    assert same4(next_ranges([50363]), [0, 50363, 0, 0])
+    assert same4(next_ranges([50363, 843, 50400, 50400]), [0, 50363, 0, 0])
+}
+
+test "a timestamp after text allows the end token or a timestamp from itself on" {
+    assert same4(next_ranges([50363, 843, 50400]), [50256, 50363, 50400, 51864])
+}
+
+test "after text, timestamps start after the last one" {
+    assert same4(next_ranges([50363, 843]), [0, 50363, 50364, 51864])
+    assert same4(next_ranges([50363, 843, 50400, 50400, 11]), [0, 50363, 50401, 51864])
+}
+
+test "after text with no timestamp, every timestamp is allowed" {
+    assert same4(next_ranges([843, 523]), [0, 50363, 50363, 51864])
+}
+
+test "the suppress mask has 91 bits and covers the special tokens" {
+    let m = suppress_mask()
+    assert m.len() == 1621 * 4
+    let count: u64 = 0
+    for b in m { for k in 0u32..8 { if (b.to_u32() >> k) & 1 == 1 { count += 1 } } }
+    assert count == 91
+    let w = std.bytes.load_u32_le(m, 4 * (50361 / 32))
+    assert (w >> (50361 % 32)) & 1 == 1
+    let w0 = std.bytes.load_u32_le(m, 0)
+    assert w0 & 1 == 0 && (w0 >> 1) & 1 == 1
+}
+
+test "avg_logprob divides by the token count plus 1" {
+    assert avg_logprob(-6.0, 2) == -2.0f32
+}

@@ -1,0 +1,141 @@
+/// The section schedule (PLAN.md 6.3), a port of `cuts`, `apply_window`, and the round loop in
+/// tests/ref_lanes.py. Times are kept in whole 10 ms frames, so the seek rule is exact.
+namespace wb
+
+/// One decoded window, as in the reference's `windows` list.
+pub struct Window { pub lane: u32, pub first_frame: u32, pub n_frames: u32, pub tokens: Vec<u32>, pub avg_logprob: f32, pub no_speech: f32, pub hit_limit: bool }
+
+/// One output segment: start and end in 10 ms frames, and its text tokens.
+pub struct Segment { pub start: u32, pub end: u32, pub tokens: Vec<u32> }
+
+/// One section of the recording and its segments.
+pub struct Lane { pub id: u32, pub seek: u32, pub end: u32, pub segments: Vec<Segment> }
+
+/// Wall time of each part of a run, in nanoseconds.
+pub struct LaneTimes { pub encode_ns: u64, pub decode_ns: u64, pub rounds: u32 }
+
+/// The result of a whole file.
+pub struct Transcript { pub windows: Vec<Window>, pub lanes: Vec<Lane>, pub times: LaneTimes }
+
+/// Cut points: 0, one cut near each even split at the quietest 200 ms within 5 s, and the end.
+/// `energy` holds the integer energy of each whole 160-sample frame.
+pub fn plan_cuts(energy: [u64], max_lanes: u32) -> Vec<u32> {
+    let n = energy.len()
+    let lanes = n / WIN.to_u64()
+    if lanes > max_lanes.to_u64() { lanes = max_lanes.to_u64() }
+    if lanes < 1 { lanes = 1 }
+    let cuts: Vec<u32> = [0u32]
+    for i in 1u64..lanes {
+        let mid = n * i / lanes
+        let best: u64 = 0
+        let best_at = mid - 500
+        for j in (mid - 500)..(mid + 500) {
+            // The sum of energy[j - 10 .. j + 9], with frames outside the file counted as 0.
+            let lo = if j < 10 { 0u64 } else { j - 10 }
+            let hi = if j + 10 > n { n } else { j + 10 }
+            let s: u64 = 0
+            for k in lo..hi { s += energy[k] }
+            if j == mid - 500 || s < best {
+                best = s
+                best_at = j
+            }
+        }
+        cuts.push(best_at.to_u32())
+    }
+    cuts.push(n.to_u32())
+    cuts
+}
+
+priv fn text_of(t: [u32], a: u64, b: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in a..b {
+        if t[i] < EOT { out.push(t[i]) }
+    }
+    out
+}
+
+/// OpenAI's seek rule: appends the window's segments to the lane and moves its seek.
+pub fn apply_window(mut lane: Lane, size: u32, tokens: [u32], avg: f32, no_speech: f32) {
+    let t0 = lane.seek
+    if no_speech > 0.6 && avg < -1.0 {
+        lane.seek = lane.seek + size
+        return
+    }
+    let n = tokens.len()
+    // 0 or 1 tokens: no pair of tokens to look at, and no `n - 2` to compute.
+    let single_end = n >= 2 && tokens[n - 2] < TS_BEGIN && tokens[n - 1] >= TS_BEGIN
+    let ends: Vec<u64> = []
+    for i in 1u64..n {
+        if tokens[i] >= TS_BEGIN && tokens[i - 1] >= TS_BEGIN { ends.push(i) }
+    }
+    if ends.len() > 0 {
+        if single_end { ends.push(n) }
+        let a: u64 = 0
+        for b in ends {
+            let start = t0 + (tokens[a] - TS_BEGIN) * 2
+            let end = t0 + (tokens[b - 1] - TS_BEGIN) * 2
+            lane.segments.push(Segment { start: start, end: end, tokens: text_of(tokens, a, b) })
+            a = b
+        }
+        if single_end {
+            lane.seek = lane.seek + size
+        } else {
+            let step = (tokens[a - 1] - TS_BEGIN) * 2
+            lane.seek = lane.seek + if step < 1 { 1u32 } else { step }
+        }
+    } else {
+        let last: Option<u32> = .None
+        for x in tokens {
+            if x >= TS_BEGIN { last = .Some(x) }
+        }
+        let dur = match last {
+            .Some(x) => if x != TS_BEGIN { (x - TS_BEGIN) * 2 } else { size }
+            .None => size
+        }
+        lane.segments.push(Segment { start: t0, end: t0 + dur, tokens: text_of(tokens, 0, n) })
+        lane.seek = lane.seek + size
+    }
+}
+
+/// Runs every lane to its end. Slot i holds lane i, so the encoder needs `cuts.len() - 1` slots.
+pub fn run_lanes(g: Gpu, m: Model, mel: Mel, en: Encoder, dc: Decoder, cuts: [u32]) -> Transcript needs { GpuSys } fails { GpuError } {
+    let lanes: Vec<Lane> = []
+    for i in 0u64..(cuts.len() - 1) {
+        lanes.push(Lane { id: i.to_u32(), seek: cuts[i], end: cuts[i + 1], segments: [] })
+    }
+    let windows: Vec<Window> = []
+    let times = LaneTimes { encode_ns: 0, decode_ns: 0, rounds: 0 }
+    while true {
+        let live: Vec<u64> = []
+        let spans: Vec<u32> = []
+        let slots: Vec<u32> = []
+        for i in 0u64..lanes.len() {
+            let l = lanes[i]
+            if l.seek < l.end {
+                live.push(i)
+                let left = l.end - l.seek
+                spans.push(if left < WIN { left } else { WIN })
+                slots.push(l.id)
+            }
+        }
+        if live.len() == 0 { break }
+        let t0 = std.perf.now_ns()
+        for j in 0u64..live.len() {
+            let _span = en.run(g, m, mel, lanes[live[j]].seek, spans[j], slots[j])?
+        }
+        let t1 = std.perf.now_ns()
+        let steps: Vec<u64> = []
+        let res = dc.greedy(g, m, slots, mut steps)?
+        let t2 = std.perf.now_ns()
+        times.encode_ns = times.encode_ns + (t1 - t0)
+        times.decode_ns = times.decode_ns + (t2 - t1)
+        times.rounds = times.rounds + 1
+        for j in 0u64..live.len() {
+            let i = live[j]
+            let r = res[j]
+            windows.push(Window { lane: lanes[i].id, first_frame: lanes[i].seek, n_frames: spans[j], tokens: r.tokens.clone(), avg_logprob: r.avg_logprob, no_speech: r.no_speech, hit_limit: r.hit_limit })
+            apply_window(mut lanes[i], spans[j], r.tokens, r.avg_logprob, r.no_speech)
+        }
+    }
+    Transcript { windows: windows, lanes: lanes, times: times }
+}

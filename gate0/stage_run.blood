@@ -1,0 +1,221 @@
+/// Gate 0 stage commands for M1 to M4. Each writes its outputs to files that the frozen
+/// `tests/check_*.py` scripts read. They are filled in by their milestones.
+namespace gate0
+
+/// "12.345" from nanoseconds.
+pub fn ms3(ns: u64) -> str {
+    let us = (ns + 500) / 1000
+    let frac = us % 1000
+    let pad = if frac < 10 { "00" } else if frac < 100 { "0" } else { "" }
+    "${us / 1000}.$pad$frac"
+}
+
+pub fn num(s: str) -> u32 fails { wb.GpuError } {
+    let v = std.num.parse_u64(s) catch {
+        std.Malformed { .. } => fail wb.GpuError { message: "not a number: $s" },
+        std.Overflow { .. } => fail wb.GpuError { message: "too large: $s" },
+    }
+    if v > 0xffffffff { fail wb.GpuError { message: "too large: $s" } }
+    v.to_u32()
+}
+
+/// The fields of each non-empty line of DIR/rows.txt.
+priv fn rows_of(dir: str) -> Vec<Vec<str>> needs { std.sys.Fs } fails { wb.GpuError } {
+    let text = std.sys.Fs.read_text("$dir/rows.txt") catch {
+        std.sys.IoError { .. } => fail wb.GpuError { message: "cannot read $dir/rows.txt" },
+        std.Malformed { .. } => fail wb.GpuError { message: "$dir/rows.txt is not UTF-8" },
+    }
+    let out: Vec<Vec<str>> = []
+    for line in text.lines() {
+        let t = line.trim()
+        if t.is_empty() { continue }
+        out.push(t.split(" "))
+    }
+    if out.len() == 0 || out.len() > 8 { fail wb.GpuError { message: "rows.txt has ${out.len()} rows, 1 to 8 allowed" } }
+    out
+}
+
+/// Writes OUT/weights.bin and OUT/index.txt (tests/check_weights.py).
+pub fn run_weights(model: str, out: str) needs { wb.GpuSys, std.sys.Stdio, std.sys.Fs } fails { wb.GpuError } {
+    let g = wb.Gpu.open()?
+    let m = wb.Model.open(g, model)?
+    dump(m.weights, 0, m.weights_len, "$out/weights.bin")?
+    let text: str = ""
+    for e in m.index { text.push("${e.name} ${e.ty} ${e.off} ${e.row_len} ${e.n_rows} ${e.row_bytes}\n") }
+    std.sys.write_text("$out/index.txt", text) catch { std.sys.IoError { .. } => fail wb.GpuError { message: "cannot write $out/index.txt" } }
+    std.sys.Stdio.eprintln("weights ${m.weights_len} bytes, ${m.index.len()} entries")
+}
+
+/// Prints "data_off N n_samples M" (tests/check_inputs.py).
+pub fn run_wav(path: str) needs { wb.GpuSys, std.sys.Stdio, std.sys.Fs } fails { wb.GpuError } {
+    let g = wb.Gpu.open()?
+    let w = wb.Wav.open(g, path)?
+    std.sys.Stdio.eprintln("data_off ${w.data_off} n_samples ${w.n_samples}")
+}
+
+/// Writes DIR/logmel.bin, DIR/energy.bin, DIR/mel.txt (tests/check_stage.py mel).
+pub fn run_mel(model: str, wav: str, dir: str) needs { wb.GpuSys, std.sys.Stdio, std.sys.Fs } fails { wb.GpuError } {
+    let g = wb.Gpu.open()?
+    let l = wb.Lanes.probe(g)?
+    let m = wb.Model.open(g, model)?
+    let w = wb.Wav.open(g, wav)?
+    let mel = wb.Mel.run(g, m, w, l)?
+    let n = mel.n_frames.to_u64()
+    dump(mel.buf, 0, n * 80 * 4, "$dir/logmel.bin")?
+    let eb: Vec<u8> = []
+    for v in mel.energy { eb.push_u32_le((v & 0xffffffff).to_u32()); eb.push_u32_le((v >> 32).to_u32()) }
+    std.sys.Fs.write("$dir/energy.bin", eb) catch { std.sys.IoError { .. } => fail wb.GpuError { message: "cannot write $dir/energy.bin" } }
+    let us = (mel.span.end_ns - mel.span.start_ns) / 1000
+    let frac = us % 1000
+    let pad = if frac < 10 { "00" } else if frac < 100 { "0" } else { "" }
+    let line = "n_frames ${mel.n_frames} gmax_bits ${mel.gmax.to_bits()} gpu_ms ${us / 1000}.$pad$frac"
+    std.sys.write_text("$dir/mel.txt", "$line\n") catch { std.sys.IoError { .. } => fail wb.GpuError { message: "cannot write $dir/mel.txt" } }
+    std.sys.Stdio.eprintln(line)
+}
+
+/// Encoder stages of one window (tests/check_stage.py enc).
+pub fn run_stage_enc(model: str, wav: str, first: str, n: str, dir: str) needs { wb.GpuSys, std.sys.Stdio, std.sys.Fs } fails { wb.GpuError } {
+    let f0 = num(first)?
+    let nf = num(n)?
+    let g = wb.Gpu.open()?
+    let l = wb.Lanes.probe(g)?
+    let m = wb.Model.open(g, model)?
+    let w = wb.Wav.open(g, wav)?
+    let mel = wb.Mel.run(g, m, w, l)?
+    let slot: u32 = 3
+    let en = wb.Encoder.open(g, m, l, 4)?
+    let td = 1500 * m.cfg.d.to_u64() * 4
+    let layers = m.cfg.n_text_layer.to_u64()
+    // Our mel window.
+    let e = g.begin()?
+    en.enc_window(e, mel, f0, nf)?
+    finish(e)?
+    dump(en.x1, 0, 3000 * 256 * 4, "$dir/x1_ours.bin")?
+    // Conv stem and encoder output from the reference x1.
+    en.x1.write(0, read_file(g, "$dir/x1.bin")?)?
+    let e2 = g.begin()?
+    en.enc_body(e2, m)?
+    finish(e2)?
+    dump(en.conv, 0, td, "$dir/conv.bin")?
+    dump(en.y, 0, td, "$dir/enc.bin")?
+    // Cross K and V from the reference encoder output.
+    en.y.write(0, read_file(g, "$dir/xenc.bin")?)?
+    let e3 = g.begin()?
+    en.enc_cross(e3, m, slot)?
+    finish(e3)?
+    dump(en.ck, 0, layers * td, "$dir/ck.bin")?
+    dump(en.cv, 0, layers * td, "$dir/cv.bin")?
+    let slot_bytes = en.slot_stride.to_u64() * 2
+    dump(en.kc, slot.to_u64() * slot_bytes, slot_bytes, "$dir/ckh.bin")?
+    dump(en.vc, slot.to_u64() * slot_bytes, slot_bytes, "$dir/cvh.bin")?
+    // Speed: whole windows from our mel.
+    let times: Vec<u64> = []
+    for _i in 0u64..25 {
+        let span = en.run(g, m, mel, f0, nf, slot)?
+        times.push(span.end_ns - span.start_ns)
+    }
+    let kept = times.slice(5, 25)
+    kept.sort()
+    std.sys.Stdio.eprintln("window_ms median ${ms3((kept[9] + kept[10]) / 2)} best ${ms3(kept[0])}")
+}
+
+/// Decoder logits, fed or chained (tests/check_stage.py dec).
+pub fn run_stage_dec(model: str, dir: str, mode: str) needs { wb.GpuSys, std.sys.Stdio, std.sys.Fs } fails { wb.GpuError } {
+    if mode != "fed" && mode != "chain" { fail wb.GpuError { message: "stage_dec mode must be fed or chain, got $mode" } }
+    let g = wb.Gpu.open()?
+    let l = wb.Lanes.probe(g)?
+    let m = wb.Model.open(g, model)?
+    let en = wb.Encoder.open(g, m, l, 8)?
+    let dc = wb.Decoder.open(g, m, l, en)?
+    let lines = rows_of(dir)?
+    let tok_bytes = read_file(g, "$dir/tokens.bin")?
+    let slots: Vec<u32> = []
+    let counts: Vec<u64> = []
+    let starts: Vec<u64> = []
+    let at: u64 = 0
+    for f in lines {
+        slots.push(num(f[0])?)
+        counts.push(num(f[1])?.to_u64())
+        starts.push(at)
+        at += num(f[1])?.to_u64()
+    }
+    if at * 4 != tok_bytes.len() { fail wb.GpuError { message: "tokens.bin has ${tok_bytes.len()} bytes, rows.txt needs ${at * 4}" } }
+    let slot_bytes = en.slot_stride.to_u64() * 2
+    if mode == "fed" {
+        let kb = read_file(g, "$dir/ckh_in.bin")?
+        let vb = read_file(g, "$dir/cvh_in.bin")?
+        if kb.len() != slots.len() * slot_bytes || vb.len() != slots.len() * slot_bytes { fail wb.GpuError { message: "ckh_in.bin or cvh_in.bin has the wrong size" } }
+        for r in 0u64..slots.len() {
+            en.kc.write(slots[r].to_u64() * slot_bytes, kb.slice(r * slot_bytes, (r + 1) * slot_bytes))?
+            en.vc.write(slots[r].to_u64() * slot_bytes, vb.slice(r * slot_bytes, (r + 1) * slot_bytes))?
+        }
+    } else {
+        for r in 0u64..slots.len() {
+            let f = lines[r]
+            if f.len() != 5 { fail wb.GpuError { message: "chain rows need: slot n_tokens WAV FIRST N" } }
+            let w = wb.Wav.open(g, f[2])?
+            let mel = wb.Mel.run(g, m, w, l)?
+            let _span = en.run(g, m, mel, num(f[3])?, num(f[4])?, slots[r])?
+        }
+    }
+    let outs: Vec<Vec<u8>> = []
+    let most: u64 = 0
+    for r in 0u64..slots.len() {
+        outs.push([])
+        if counts[r] > most { most = counts[r] }
+    }
+    let row_bytes = wb.N_VOCAB.to_u64() * 4
+    for s in 0u64..most {
+        let rows: Vec<wb.Row> = []
+        let which: Vec<u64> = []
+        for r in 0u64..slots.len() {
+            if s >= counts[r] { continue }
+            let t = std.bytes.load_u32_le(tok_bytes, 4 * (starts[r] + s))
+            rows.push(wb.Row { slot: slots[r], token: t, pos: s.to_u32(), ranges: [0, wb.TS_BEGIN, wb.TS_BEGIN, wb.N_VOCAB] })
+            which.push(r)
+        }
+        let _picks = dc.step(g, m, rows, s == 0)?
+        let raw: Vec<u8> = Vec.filled(which.len() * row_bytes, 0u8)
+        dc.logits.read(0, mut raw)?
+        for j in 0u64..which.len() {
+            for k in (j * row_bytes)..((j + 1) * row_bytes) { outs[which[j]].push(raw[k]) }
+        }
+    }
+    for r in 0u64..slots.len() {
+        std.sys.Fs.write("$dir/logits_$r.bin", outs[r].clone()) catch { std.sys.IoError { .. } => fail wb.GpuError { message: "cannot write $dir/logits_$r.bin" } }
+    }
+    std.sys.Stdio.eprintln("stage_dec $mode: ${slots.len()} rows, $most steps")
+}
+
+/// Batched greedy decode (tests/check_tokens.py greedy).
+pub fn run_greedy(model: str, dir: str) needs { wb.GpuSys, std.sys.Stdio, std.sys.Fs } fails { wb.GpuError } {
+    let g = wb.Gpu.open()?
+    let l = wb.Lanes.probe(g)?
+    let m = wb.Model.open(g, model)?
+    let en = wb.Encoder.open(g, m, l, 8)?
+    let dc = wb.Decoder.open(g, m, l, en)?
+    let slots: Vec<u32> = []
+    for f in rows_of(dir)? {
+        if f.len() != 4 { fail wb.GpuError { message: "greedy rows need: slot WAV FIRST N" } }
+        let w = wb.Wav.open(g, f[1])?
+        let mel = wb.Mel.run(g, m, w, l)?
+        let slot = num(f[0])?
+        let _span = en.run(g, m, mel, num(f[2])?, num(f[3])?, slot)?
+        slots.push(slot)
+    }
+    let steps: Vec<u64> = []
+    let res = dc.greedy(g, m, slots, mut steps)?
+    let text: str = ""
+    for r in res {
+        text.push("${r.avg_logprob.to_bits()} ${r.no_speech.to_bits()} ${if r.hit_limit { 1u32 } else { 0u32 }}")
+        for t in r.tokens { text.push(" $t") }
+        text.push("\n")
+    }
+    std.sys.write_text("$dir/out.txt", text) catch { std.sys.IoError { .. } => fail wb.GpuError { message: "cannot write $dir/out.txt" } }
+    let n = steps.len()
+    if n > 0 {
+        steps.sort()
+        let median = if n % 2 == 1 { steps[n / 2] } else { (steps[n / 2 - 1] + steps[n / 2]) / 2 }
+        std.sys.Stdio.eprintln("step_ms median ${ms3(median)} best ${ms3(steps[0])} steps $n")
+    }
+}

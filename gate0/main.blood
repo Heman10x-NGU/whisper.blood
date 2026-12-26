@@ -1,0 +1,251 @@
+/// Gate 0 harness. Never shipped.
+///   gate0_run enc DIR OUT          encoder core of one window (layout in make_fixtures.py)
+///   gate0_run dec DIR OUT          decoder core, 8 rows, 6 layers, then the output matrix
+///   gate0_run kernel NAME DIR      one M0 kernel on the inputs in DIR (kernel_run.blood)
+///   gate0_run weights MODEL OUT    M1 weight dump (stage_run.blood)
+///   gate0_run wav FILE             M1 WAV header check
+///   gate0_run mel MODEL WAV DIR    M2 log-mel
+///   gate0_run stage_enc MODEL WAV FIRST N DIR   M3 encoder stages
+///   gate0_run stage_dec MODEL DIR fed|chain     M4 decoder logits
+///   gate0_run greedy MODEL DIR     M4 batched greedy decode
+namespace gate0
+
+priv const STEPS: u64 = 25
+priv const WARMUP: u64 = 5
+priv const D: u32 = 512
+priv const H: u32 = 8
+priv const L: u64 = 6
+priv const FF: u32 = 2048
+priv const VOCAB: u32 = 51864
+priv const T: u32 = 1500
+priv const SELF_CAP: u32 = 256
+priv const ROWS: u32 = 8
+
+/// "12.345" from nanoseconds.
+priv fn ms(ns: u64) -> str {
+    let us = (ns + 500) / 1000
+    let frac = us % 1000
+    let pad = if frac < 10 { "00" } else if frac < 100 { "0" } else { "" }
+    "${us / 1000}.$pad$frac"
+}
+
+priv fn report(times: Vec<u64>) needs { std.sys.Stdio } {
+    let kept = times.slice(WARMUP, STEPS)
+    kept.sort()
+    let n = kept.len()
+    let median = (kept[n / 2 - 1] + kept[n / 2]) / 2
+    std.sys.Stdio.eprintln("median_ms ${ms(median)} best_ms ${ms(kept[0])}")
+}
+
+/// The byte offset of the next weights.bin item of `bytes` bytes. Items start at multiples of 256.
+priv fn take(mut off: u64, bytes: u64) -> u64 {
+    let at = (off + 255) / 256 * 256
+    off = at + bytes
+    at
+}
+
+/// The next FP16 matrix [n_out][n_in] in weights.bin, and its FP32 bias when `bias` is set.
+priv fn mat(mut off: u64, n_out: u32, n_in: u32, bias: bool) -> wb.Mat {
+    let w = take(mut off, n_out.to_u64() * n_in.to_u64() * 2)
+    let b: Option<u64> = if bias { .Some(take(mut off, n_out.to_u64() * 4)) } else { .None }
+    wb.Mat { off: w, n_in: n_in, n_out: n_out, row_bytes: n_in * 2, bias: b }
+}
+
+priv fn input(g: wb.Gpu, path: str) -> wb.Buf needs { wb.GpuSys } fails { wb.GpuError } {
+    let n: u64 = 0
+    g.map_file(path, mut n)?
+}
+
+@derive(Copy)
+priv struct EncLayer { q: wb.Mat, k: wb.Mat, v: wb.Mat, o: wb.Mat, fc1: wb.Mat, fc2: wb.Mat }
+
+priv fn enc(dir: str, out_path: str) needs { wb.GpuSys, std.sys.Stdio, std.sys.Fs } fails { wb.GpuError } {
+    let g = wb.Gpu.open()?
+    let lanes = wb.Lanes.probe(g)?
+    let off: u64 = 0
+    let conv1 = mat(mut off, D, 256, true)
+    let conv2 = mat(mut off, D, 1536, true)
+    let layers: Vec<EncLayer> = []
+    for _l in 0u64..L {
+        layers.push(EncLayer {
+            q: mat(mut off, D, D, true), k: mat(mut off, D, D, false), v: mat(mut off, D, D, true),
+            o: mat(mut off, D, D, true), fc1: mat(mut off, FF, D, true), fc2: mat(mut off, D, FF, true),
+        })
+    }
+    let cross: Vec<wb.Mat> = []
+    for _l in 0u64..L {
+        cross.push(mat(mut off, D, D, false))
+        cross.push(mat(mut off, D, D, true))
+    }
+    let w = input(g, "$dir/weights.bin")?
+    let x1 = input(g, "$dir/x1.bin")?
+    let x2 = input(g, "$dir/x2.bin")?
+    let x = input(g, "$dir/x.bin")?
+    let td = T.to_u64() * D.to_u64() * 4
+    let out_len = 3 * td + 4 * L * td
+    let out = g.buffer(out_len)?
+    let q = g.buffer(td)?
+    let k = g.buffer(td)?
+    let v = g.buffer(td)?
+    let a = g.buffer(td)?
+    let hid = g.buffer(T.to_u64() * FF.to_u64() * 4)?
+    g.resident([w, x1, x2, x, out, q, k, v, a, hid])?
+    let mm = wb.EncMatmulPipes.open(g, lanes)?
+    let att = wb.EncAttnPipes.open(g, lanes)?
+    let o = wb.At { buf: out, off: 0 }
+    let times: Vec<u64> = []
+    for step in 0u64..STEPS {
+        if step == STEPS - 1 { nan_fill(out, out_len)? }
+        let e = g.begin()?
+        mm.enc(e, w, conv1, at(x1), o, 3000, true)?
+        e.barrier()?
+        mm.enc(e, w, conv2, at(x2), o.plus(2 * td), T, true)?
+        e.barrier()?
+        for l in 0u64..L {
+            let ly = layers[l]
+            let base = o.plus(3 * td + 2 * l * td)
+            mm.enc(e, w, ly.q, at(x), at(q), T, false)?
+            mm.enc(e, w, ly.k, at(x), at(k), T, false)?
+            mm.enc(e, w, ly.v, at(x), at(v), T, false)?
+            e.barrier()?
+            att.enc(e, at(q), at(k), at(v), at(a), T, H, 1)?
+            e.barrier()?
+            mm.enc(e, w, ly.o, at(a), base, T, false)?
+            e.barrier()?
+            mm.enc(e, w, ly.fc1, at(x), at(hid), T, true)?
+            e.barrier()?
+            mm.enc(e, w, ly.fc2, at(hid), base.plus(td), T, false)?
+            e.barrier()?
+        }
+        for i in 0u64..(2 * L) {
+            mm.enc(e, w, cross[i], at(x), o.plus(3 * td + 2 * L * td + i * td), T, false)?
+        }
+        e.submit()?
+        let span = e.wait()?
+        times.push(span.end_ns - span.start_ns)
+    }
+    dump(out, 0, out_len, out_path)?
+    report(times)
+}
+
+@derive(Copy)
+priv struct DecLayer { sq: wb.Mat, sk: wb.Mat, sv: wb.Mat, so: wb.Mat, cq: wb.Mat, co: wb.Mat, fc1: wb.Mat, fc2: wb.Mat }
+
+priv fn dec(dir: str, out_path: str) needs { wb.GpuSys, std.sys.Stdio, std.sys.Fs } fails { wb.GpuError } {
+    let g = wb.Gpu.open()?
+    let lanes = wb.Lanes.probe(g)?
+    let off: u64 = 0
+    let layers: Vec<DecLayer> = []
+    for _l in 0u64..L {
+        layers.push(DecLayer {
+            sq: mat(mut off, D, D, true), sk: mat(mut off, D, D, false), sv: mat(mut off, D, D, true),
+            so: mat(mut off, D, D, true), cq: mat(mut off, D, D, true), co: mat(mut off, D, D, true),
+            fc1: mat(mut off, FF, D, true), fc2: mat(mut off, D, FF, true),
+        })
+    }
+    let emb = mat(mut off, VOCAB, D, false)
+    let w = input(g, "$dir/weights.bin")?
+    let x = input(g, "$dir/x.bin")?
+    let slots = input(g, "$dir/slot.bin")?
+    let lens = input(g, "$dir/len.bin")?
+    let kc = input(g, "$dir/kc.bin")?
+    let vc = input(g, "$dir/vc.bin")?
+    let ks = input(g, "$dir/ks.bin")?
+    let vs = input(g, "$dir/vs.bin")?
+    let full = g.buffer(ROWS.to_u64() * 4)?
+    let fb: Vec<u8> = []
+    for _r in 0u32..ROWS { fb.push_u32_le(T) }
+    full.write(0, fb)?
+    let rd = ROWS.to_u64() * D.to_u64() * 4
+    let logits_len = ROWS.to_u64() * VOCAB.to_u64() * 4
+    let out_len = 3 * L * rd + logits_len
+    let out = g.buffer(out_len)?
+    let q = g.buffer(rd)?
+    let k = g.buffer(rd)?
+    let v = g.buffer(rd)?
+    let a = g.buffer(rd)?
+    let hid = g.buffer(ROWS.to_u64() * FF.to_u64() * 4)?
+    g.resident([w, x, slots, lens, kc, vc, ks, vs, full, out, q, k, v, a, hid])?
+    let mm = wb.DecMatmulPipes.open(g, lanes)?
+    let att = wb.DecAttnPipes.open(g, lanes)?
+    let self_layer = H * SELF_CAP * 64
+    let cross_layer = H * T * 64
+    let o = wb.At { buf: out, off: 0 }
+    let times: Vec<u64> = []
+    for step in 0u64..STEPS {
+        if step == STEPS - 1 { nan_fill(out, out_len)? }
+        let e = g.begin()?
+        for l in 0u64..L {
+            let ly = layers[l]
+            let base = o.plus(3 * l * rd)
+            let s_off = 2 * l * self_layer.to_u64()
+            let c_off = 2 * l * cross_layer.to_u64()
+            mm.enc(e, w, ly.sq, at(x), at(q), ROWS, false)?
+            mm.enc(e, w, ly.sk, at(x), at(k), ROWS, false)?
+            mm.enc(e, w, ly.sv, at(x), at(v), ROWS, false)?
+            e.barrier()?
+            att.enc(e, at(q), wb.At { buf: ks, off: s_off }, wb.At { buf: vs, off: s_off }, at(a), at(slots), at(lens), H, SELF_CAP, 6 * self_layer, ROWS, 128)?
+            e.barrier()?
+            mm.enc(e, w, ly.so, at(a), base, ROWS, false)?
+            e.barrier()?
+            mm.enc(e, w, ly.cq, at(x), at(q), ROWS, false)?
+            e.barrier()?
+            att.enc(e, at(q), wb.At { buf: kc, off: c_off }, wb.At { buf: vc, off: c_off }, at(a), at(slots), at(full), H, T, 6 * cross_layer, ROWS, 512)?
+            e.barrier()?
+            mm.enc(e, w, ly.co, at(a), base.plus(rd), ROWS, false)?
+            e.barrier()?
+            mm.enc(e, w, ly.fc1, at(x), at(hid), ROWS, true)?
+            e.barrier()?
+            mm.enc(e, w, ly.fc2, at(hid), base.plus(2 * rd), ROWS, false)?
+            e.barrier()?
+        }
+        mm.enc(e, w, emb, at(x), o.plus(3 * L * rd), ROWS, false)?
+        e.submit()?
+        let span = e.wait()?
+        times.push(span.end_ns - span.start_ns)
+    }
+    dump(out, 0, out_len, out_path)?
+    report(times)
+}
+
+priv fn usage() -> str {
+    "usage: gate0_run enc DIR OUT | dec DIR OUT | kernel NAME DIR | weights MODEL OUT | wav FILE | mel MODEL WAV DIR | stage_enc MODEL WAV FIRST N DIR | stage_dec MODEL DIR fed|chain | greedy MODEL DIR"
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let args = std.os.args()
+    let n = args.len()
+    let cmd = if n > 0 { args[0] } else { "" }
+    provide { wb.GpuSys } {
+        let ok = try {
+            if cmd == "enc" && n == 3 {
+                enc(args[1], args[2])?
+            } else if cmd == "dec" && n == 3 {
+                dec(args[1], args[2])?
+            } else if cmd == "kernel" && n == 3 {
+                run_kernel(args[1], args[2])?
+            } else if cmd == "weights" && n == 3 {
+                run_weights(args[1], args[2])?
+            } else if cmd == "wav" && n == 2 {
+                run_wav(args[1])?
+            } else if cmd == "mel" && n == 4 {
+                run_mel(args[1], args[2], args[3])?
+            } else if cmd == "stage_enc" && n == 6 {
+                run_stage_enc(args[1], args[2], args[3], args[4], args[5])?
+            } else if cmd == "stage_dec" && n == 4 {
+                run_stage_dec(args[1], args[2], args[3])?
+            } else if cmd == "greedy" && n == 3 {
+                run_greedy(args[1], args[2])?
+            } else {
+                fail wb.GpuError { message: usage() }
+            }
+            true
+        } catch {
+            wb.GpuError { message } => {
+                std.sys.Stdio.eprintln("error: $message")
+                false
+            }
+        }
+        if ok { 0u8 } else { 1u8 }
+    }
+}

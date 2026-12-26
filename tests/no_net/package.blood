@@ -1,0 +1,6 @@
+Package {
+    name: "no_net"
+    src: "."
+    entry: "no_net.main"
+    caps: [.Stdio]
+}

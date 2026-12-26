@@ -1,0 +1,46 @@
+/// OpenAI's token rules for greedy decoding with timestamps (PLAN.md 6.2), as data for `pick`.
+namespace wb
+
+pub const EOT: u32 = 50256
+pub const SOT: u32 = 50257
+pub const NO_SPEECH: u32 = 50361
+pub const TS_BEGIN: u32 = 50363
+pub const TS_LAST: u32 = 51863
+pub const N_VOCAB: u32 = 51864
+/// At most this many tokens are sampled per window.
+pub const SAMPLE_LEN: u32 = 224
+/// 32-bit words of the suppress mask: one bit per vocabulary entry.
+pub const MASK_WORDS: u32 = 1621
+
+priv const SUPPRESS: [u32; 91] = [1, 2, 7, 8, 9, 10, 14, 25, 26, 27, 28, 29, 31, 58, 59, 60, 61, 62, 63, 90, 91, 92, 93,
+    357, 366, 438, 532, 685, 705, 796, 930, 1058, 1220, 1267, 1279, 1303, 1343, 1377, 1391, 1635, 1782, 1875, 2162,
+    2361, 2488, 3467, 4008, 4211, 4600, 4808, 5299, 5855, 6329, 7203, 9609, 9959, 10563, 10786, 11420, 11709,
+    11907, 13163, 13697, 13700, 14808, 15306, 16410, 16791, 17992, 19203, 19510, 20724, 22305, 22935, 27007,
+    30109, 30420, 33409, 34949, 40283, 40493, 40549, 47282, 49146, 50257, 50357, 50358, 50359, 50360, 50361, 50362]
+
+/// The suppress mask as little-endian u32 words: bit `id % 32` of word `id / 32`.
+pub fn suppress_mask() -> Vec<u8> {
+    let words: Vec<u32> = Vec.filled(MASK_WORDS.to_u64(), 0u32)
+    for id in SUPPRESS { words[(id / 32).to_u64()] = words[(id / 32).to_u64()] | (1u32 << (id % 32)) }
+    let out: Vec<u8> = []
+    for w in words { out.push_u32_le(w) }
+    out
+}
+
+/// `{text_lo, text_hi, ts_lo, ts_hi}`, two half-open ranges of allowed IDs after `sampled` (the
+/// tokens after the start token).
+pub fn next_ranges(sampled: [u32]) -> [u32; 4] {
+    let n = sampled.len()
+    if n == 0 { return [0, 0, TS_BEGIN, TS_BEGIN + 51] }
+    let last = sampled[n - 1]
+    if last >= TS_BEGIN {
+        if n == 1 || sampled[n - 2] >= TS_BEGIN { return [0, TS_BEGIN, 0, 0] }
+        return [EOT, TS_BEGIN, last, N_VOCAB]
+    }
+    let ts_lo: u32 = TS_BEGIN
+    for i in 0u64..n { if sampled[i] >= TS_BEGIN { ts_lo = sampled[i] + 1 } }
+    [0, TS_BEGIN, ts_lo, N_VOCAB]
+}
+
+/// The sum of all log-probabilities, the end token's included, over the token count plus 1.
+pub fn avg_logprob(sum: f64, n_tokens: u64) -> f32 { (sum / (n_tokens + 1).to_f64()).to_f32() }

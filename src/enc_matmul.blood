@@ -1,0 +1,101 @@
+/// Encoders for the encoder matrix kernels in `matmul_enc.metal`.
+namespace wb
+
+/// Rows and output columns per threadgroup, inputs per step, and threads. Match `matmul_enc.metal`.
+priv const ENC_R: u32 = 64
+priv const ENC_O: u32 = 64
+priv const ENC_K: u32 = 32
+priv const ENC_THREADS: u32 = 256
+
+@derive(Copy)
+pub struct EncMatmulPipes { priv plain: Pipe, priv bias: Pipe, priv bias_gelu: Pipe, priv gelu: Pipe, priv f32: Pipe }
+
+pub fn EncMatmulPipes.open(g: Gpu, l: Lanes) -> EncMatmulPipes needs { GpuSys } fails { GpuError } {
+    EncMatmulPipes {
+        plain: g.pipeline("mm_enc_f16", l.consts(false, false))?,
+        bias: g.pipeline("mm_enc_f16", l.consts(true, false))?,
+        bias_gelu: g.pipeline("mm_enc_f16", l.consts(true, true))?,
+        gelu: g.pipeline("mm_enc_f16", l.consts(false, true))?,
+        f32: g.pipeline("mm_enc_f32", l.consts(false, false))?,
+    }
+}
+
+priv fn mm_enc_dispatch(e: Enc, pipe: Pipe, w: Buf, m: Mat, x: At, y: At, n_rows: u32) needs { GpuSys } fails { GpuError } {
+    if n_rows == 0 { fail GpuError { message: "mm_enc: zero rows" } }
+    if m.n_in % ENC_K != 0 { fail GpuError { message: "mm_enc: n_in ${m.n_in} is not a multiple of $ENC_K" } }
+    e.pipe(pipe)?
+    e.buf(0, w, m.off)?
+    e.buf(1, x.buf, x.off)?
+    e.buf(2, y.buf, y.off)?
+    e.params(3, [m.n_in, m.n_out, n_rows, m.row_bytes])?
+    e.buf(4, w, m.bias ?? m.off)?
+    e.dispatch([(m.n_out + ENC_O - 1) / ENC_O, (n_rows + ENC_R - 1) / ENC_R, 1u32], [ENC_THREADS, 1u32, 1u32])?
+}
+
+/// y [n_rows, m.n_out] = x [n_rows, m.n_in] times the transpose of the FP16 weight `m`, plus its
+/// bias when it has one, then gelu when `gelu` is set.
+pub fn EncMatmulPipes.enc(p: EncMatmulPipes, e: Enc, w: Buf, m: Mat, x: At, y: At, n_rows: u32, gelu: bool) needs { GpuSys } fails { GpuError } {
+    let pipe = if m.bias is .Some(_) { if gelu { p.bias_gelu } else { p.bias } } else { if gelu { p.gelu } else { p.plain } }
+    mm_enc_dispatch(e, pipe, w, m, x, y, n_rows)?
+}
+
+/// The same for an FP32 weight with no bias. Used for the DFT matrix.
+pub fn EncMatmulPipes.enc_f32(p: EncMatmulPipes, e: Enc, w: Buf, m: Mat, x: At, y: At, n_rows: u32) needs { GpuSys } fails { GpuError } {
+    if m.bias is .Some(_) { fail GpuError { message: "mm_enc_f32 takes no bias" } }
+    mm_enc_dispatch(e, p.f32, w, m, x, y, n_rows)?
+}
+
+/// Output columns per threadgroup and threads, for both decoder kernels. Match `matmul_dec.metal`.
+priv const DEC_O: u32 = 16
+priv const DEC_THREADS: u32 = 128
+
+@derive(Copy)
+pub struct DecMatmulPipes {
+    priv r8: Pipe
+    priv r8_bias: Pipe
+    priv r8_bias_gelu: Pipe
+    priv r1: Pipe
+    priv r1_bias: Pipe
+    priv r1_bias_gelu: Pipe
+}
+
+pub fn DecMatmulPipes.open(g: Gpu, l: Lanes) -> DecMatmulPipes needs { GpuSys } fails { GpuError } {
+    DecMatmulPipes {
+        r8: g.pipeline("mm_dec_f16_r8", l.consts(false, false))?,
+        r8_bias: g.pipeline("mm_dec_f16_r8", l.consts(true, false))?,
+        r8_bias_gelu: g.pipeline("mm_dec_f16_r8", l.consts(true, true))?,
+        r1: g.pipeline("mm_dec_f16_r1", l.consts(false, false))?,
+        r1_bias: g.pipeline("mm_dec_f16_r1", l.consts(true, false))?,
+        r1_bias_gelu: g.pipeline("mm_dec_f16_r1", l.consts(true, true))?,
+    }
+}
+
+/// y [n_rows, m.n_out] = x [n_rows, m.n_in] times the transpose of the FP16 weight `m`, plus its
+/// bias when it has one, then gelu when `gelu` is set (only with a bias). 1 to 8 rows; one row
+/// uses the r1 kernel. `x` must hold 8 rows of `m.n_in` floats.
+pub fn DecMatmulPipes.enc(p: DecMatmulPipes, e: Enc, w: Buf, m: Mat, x: At, y: At, n_rows: u32, gelu: bool) needs { GpuSys } fails { GpuError } {
+    mm_dec(p, e, w, m, x, y, n_rows, gelu, n_rows == 1)?
+}
+
+/// The same, always with the r8 kernel. Gate 0 uses it to test r8 on one row.
+pub fn DecMatmulPipes.enc_r8(p: DecMatmulPipes, e: Enc, w: Buf, m: Mat, x: At, y: At, n_rows: u32, gelu: bool) needs { GpuSys } fails { GpuError } {
+    mm_dec(p, e, w, m, x, y, n_rows, gelu, false)?
+}
+
+priv fn mm_dec(p: DecMatmulPipes, e: Enc, w: Buf, m: Mat, x: At, y: At, n_rows: u32, gelu: bool, one: bool) needs { GpuSys } fails { GpuError } {
+    if n_rows == 0 || n_rows > 8 { fail GpuError { message: "mm_dec takes 1 to 8 rows, got $n_rows" } }
+    if m.n_in % 8 != 0 || m.n_out % 8 != 0 { fail GpuError { message: "mm_dec: unsupported shape ${m.n_in}x${m.n_out}" } }
+    let has_bias = m.bias is .Some(_)
+    if gelu && !has_bias { fail GpuError { message: "mm_dec: gelu needs a bias" } }
+    let pipe = if has_bias {
+        if gelu { if one { p.r1_bias_gelu } else { p.r8_bias_gelu } } else { if one { p.r1_bias } else { p.r8_bias } }
+    } else { if one { p.r1 } else { p.r8 } }
+    e.pipe(pipe)?
+    e.buf(0, w, m.off)?
+    e.buf(1, x.buf, x.off)?
+    e.buf(2, y.buf, y.off)?
+    e.params(3, [m.n_in, m.n_out, n_rows, m.row_bytes])?
+    e.buf(4, w, m.bias ?? m.off)?
+    if !one { e.tg_mem(0, 2048)? }
+    e.dispatch([(m.n_out + DEC_O - 1) / DEC_O, 1u32, 1u32], [DEC_THREADS, 1u32, 1u32])?
+}

@@ -1,0 +1,89 @@
+/// Encoders for the small kernels: `add_ln`, `kv_store`, `embed_tok`, and `pick` in `ops.metal`,
+/// `mel_window` and `unfold2` in `audio.metal`.
+namespace wb
+
+priv const LN_EPS: f32 = 0.00001
+
+@derive(Copy)
+pub struct OpsPipes { priv add_ln: Pipe, priv kv_store: Pipe, priv mel_window: Pipe, priv unfold2: Pipe, priv embed: Pipe, priv pick: Pipe }
+
+pub fn OpsPipes.open(g: Gpu, l: Lanes) -> OpsPipes needs { GpuSys } fails { GpuError } {
+    let c = l.consts(false, false)
+    OpsPipes {
+        add_ln: g.pipeline("add_ln", c)?,
+        kv_store: g.pipeline("kv_store", c)?,
+        mel_window: g.pipeline("mel_window", c)?,
+        unfold2: g.pipeline("unfold2", c)?,
+        embed: g.pipeline("embed_tok", c)?,
+        pick: g.pipeline("pick", c)?,
+    }
+}
+
+/// sum [n_rows, n_embd] = a + b[row % b_rows], norm = LayerNorm(sum) with `ln` from `w`.
+pub fn OpsPipes.enc_add_ln(p: OpsPipes, e: Enc, a: At, b: At, w: Buf, ln: Norm, sum: At, norm: At, n_rows: u32, n_embd: u32, b_rows: u32) needs { GpuSys } fails { GpuError } {
+    if n_embd > 1024 || b_rows == 0 { fail GpuError { message: "add_ln: unsupported width $n_embd or $b_rows b rows" } }
+    e.pipe(p.add_ln)?
+    e.buf(0, a.buf, a.off)?
+    e.buf(1, b.buf, b.off)?
+    e.buf(2, w, ln.w)?
+    e.buf(3, w, ln.b)?
+    e.buf(4, sum.buf, sum.off)?
+    e.buf(5, norm.buf, norm.off)?
+    e.params(6, [n_rows, n_embd, b_rows, LN_EPS.to_bits()])?
+    e.dispatch([n_rows, 1u32, 1u32], [256u32, 1u32, 1u32])?
+}
+
+/// Writes x [n_rows, 64 * n_heads] as half into `cache` (bound at one layer). Row r goes to slot
+/// slots[r / rows_per_slot] at token pos[r / rows_per_slot] + r % rows_per_slot.
+pub fn OpsPipes.enc_kv_store(p: OpsPipes, e: Enc, x: At, cache: At, slots: At, pos: At, n_rows: u32, rows_per_slot: u32, n_heads: u32, cap: u32, slot_stride: u32) needs { GpuSys } fails { GpuError } {
+    e.pipe(p.kv_store)?
+    e.buf(0, x.buf, x.off)?
+    e.buf(1, cache.buf, cache.off)?
+    e.buf(2, slots.buf, slots.off)?
+    e.buf(3, pos.buf, pos.off)?
+    e.params(4, [n_rows, rows_per_slot, n_heads, cap, slot_stride])?
+    e.dispatch([n_heads, (n_rows + 3) / 4, 1u32], [64u32, 4u32, 1u32])?
+}
+
+/// x1 [3000, 256] from log-mel frames `first` to `first + n` (n <= 3000), normalized with gmax.
+pub fn OpsPipes.enc_mel_window(p: OpsPipes, e: Enc, logmel: At, x1: At, first: u32, n: u32, gmax: f32) needs { GpuSys } fails { GpuError } {
+    if n > 3000 { fail GpuError { message: "mel_window: $n frames, at most 3000" } }
+    e.pipe(p.mel_window)?
+    e.buf(0, logmel.buf, logmel.off)?
+    e.buf(1, x1.buf, x1.off)?
+    e.params(2, [first, n, 80u32, 256u32, (gmax - 8.0f32).to_bits()])?
+    e.dispatch([4u32, 750u32, 1u32], [64u32, 4u32, 1u32])?
+}
+
+/// x2 [n_out, 3 * n_ch] from h [n_in, n_ch] for a 3-tap convolution with step `step`.
+pub fn OpsPipes.enc_unfold2(p: OpsPipes, e: Enc, h: At, x2: At, n_in: u32, n_out: u32, n_ch: u32, step: u32) needs { GpuSys } fails { GpuError } {
+    e.pipe(p.unfold2)?
+    e.buf(0, h.buf, h.off)?
+    e.buf(1, x2.buf, x2.off)?
+    e.params(2, [n_in, n_out, n_ch, step])?
+    e.dispatch([(3 * n_ch + 63) / 64, (n_out + 3) / 4, 1u32], [64u32, 4u32, 1u32])?
+}
+
+/// a [n_rows, n_embd] = token embeddings (half to f32), b = position rows.
+pub fn OpsPipes.enc_embed(p: OpsPipes, e: Enc, tokens: At, pos: At, w: Buf, embed: Mat, positions: u64, a: At, b: At, n_rows: u32) needs { GpuSys } fails { GpuError } {
+    e.pipe(p.embed)?
+    e.buf(0, tokens.buf, tokens.off)?
+    e.buf(1, pos.buf, pos.off)?
+    e.buf(2, w, embed.off)?
+    e.buf(3, w, positions)?
+    e.buf(4, a.buf, a.off)?
+    e.buf(5, b.buf, b.off)?
+    e.params(6, [embed.n_in, n_rows])?
+    e.dispatch([(embed.n_in + 63) / 64, (n_rows + 3) / 4, 1u32], [64u32, 4u32, 1u32])?
+}
+
+/// The greedy choice per row into `out` (16 bytes per row: token, logprob, no_speech, pad).
+pub fn OpsPipes.enc_pick(p: OpsPipes, e: Enc, logits: At, ranges: At, mask: At, out: At, n_vocab: u32, n_rows: u32, want_no_speech: bool) needs { GpuSys } fails { GpuError } {
+    e.pipe(p.pick)?
+    e.buf(0, logits.buf, logits.off)?
+    e.buf(1, ranges.buf, ranges.off)?
+    e.buf(2, mask.buf, mask.off)?
+    e.buf(3, out.buf, out.off)?
+    e.params(4, [n_vocab, n_rows, if want_no_speech { 1u32 } else { 0u32 }, NO_SPEECH])?
+    e.dispatch([n_rows, 1u32, 1u32], [1024u32, 1u32, 1u32])?
+}

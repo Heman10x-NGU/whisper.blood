@@ -1,0 +1,3098 @@
+{
+ "mode": "full",
+ "machine": {
+  "cpu": "Apple M4",
+  "memory_bytes": 17179869184,
+  "macos": "27.2.1",
+  "power": [
+   "Now drawing from 'AC Power'"
+  ]
+ },
+ "start": {
+  "utc": "2026-12-25T22:45:56Z",
+  "load": [
+   3.8310546875,
+   2.8154296875,
+   2.865234375
+  ],
+  "therm": "Note: No thermal warning level has been recorded | Note: No performance warning level has been recorded | Note: No CPU power status has been recorded"
+ },
+ "binary_size": {
+  "whisper_blood_bytes": 402938,
+  "whisper_cli": {
+   "bytes": 8765552,
+   "files": {
+    "libggml-base.1.0.0.dylib": 773512,
+    "libggml-blas.1.0.0.dylib": 58776,
+    "libggml-cpu.1.0.0.dylib": 920848,
+    "libggml-metal.1.0.0.dylib": 5671864,
+    "libggml.1.0.0.dylib": 60096,
+    "libwhisper.1.9.6.dylib": 433136,
+    "whisper-cli": 847320
+   }
+  },
+  "python_site_packages_bytes": 818891777
+ },
+ "startup": {
+  "whisper.blood first launch of a fresh copy": {
+   "wall_s": 0.2279,
+   "exit": 0
+  },
+  "whisper.blood": {
+   "median_s": 0.22294999999999998,
+   "min_s": 0.1804,
+   "max_s": 0.246,
+   "runs": [
+    0.1804,
+    0.2168,
+    0.2238,
+    0.2169,
+    0.2221,
+    0.246,
+    0.2292,
+    0.2282,
+    0.2132,
+    0.2459
+   ],
+   "failed": 0
+  },
+  "whisper.cpp greedy": {
+   "median_s": 0.30400000000000005,
+   "min_s": 0.2778,
+   "max_s": 0.3824,
+   "runs": [
+    0.3824,
+    0.3638,
+    0.2916,
+    0.2896,
+    0.2778,
+    0.2795,
+    0.2828,
+    0.3164,
+    0.3263,
+    0.3207
+   ],
+   "failed": 0
+  },
+  "whisper.cpp parallel": {
+   "median_s": 0.47045000000000003,
+   "min_s": 0.4395,
+   "max_s": 0.5271,
+   "runs": [
+    0.4443,
+    0.4395,
+    0.5037,
+    0.5089,
+    0.4439,
+    0.4426,
+    0.4445,
+    0.5271,
+    0.4968,
+    0.4964
+   ],
+   "failed": 0
+  },
+  "whisper.cpp default": {
+   "median_s": 0.35155000000000003,
+   "min_s": 0.3261,
+   "max_s": 0.3693,
+   "runs": [
+    0.3553,
+    0.3557,
+    0.3478,
+    0.3693,
+    0.3474,
+    0.347,
+    0.3608,
+    0.3664,
+    0.3415,
+    0.3261
+   ],
+   "failed": 0
+  },
+  "openai cpu fp32": {
+   "median_s": 1.3479999999999999,
+   "min_s": 1.2923,
+   "max_s": 1.8152,
+   "runs": [
+    1.8152,
+    1.3328,
+    1.2923,
+    1.3626,
+    1.3472,
+    1.3403,
+    1.2934,
+    1.3488,
+    1.3931,
+    1.4013
+   ],
+   "failed": 0
+  },
+  "openai mps fp16": {
+   "median_s": 1.71915,
+   "min_s": 1.6223,
+   "max_s": 2.0728,
+   "runs": [
+    2.0728,
+    1.7887,
+    1.6677,
+    1.719,
+    1.8153,
+    1.7193,
+    1.6888,
+    1.6665,
+    1.6223,
+    1.8845
+   ],
+   "failed": 0
+  }
+ },
+ "models": {
+  "base.en": {
+   "bench": {
+    "rounds": [
+     {
+      "round": 1,
+      "state": {
+       "utc": "2026-12-25T22:51:42Z",
+       "load": [
+        2.72216796875,
+        2.5205078125,
+        2.6787109375
+       ],
+       "therm": "Note: No thermal warning level has been recorded | Note: No performance warning level has been recorded | Note: No CPU power status has been recorded"
+      },
+      "canary_s": 3.4164,
+      "canary_exit": 0,
+      "runs": [
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 0.4722,
+        "peak_rss_bytes": 320045056,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 0.4649,
+        "peak_rss_bytes": 320094208,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 0.3854,
+        "peak_rss_bytes": 320045056,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "1284_240.wav",
+        "wall_s": 1.4421,
+        "peak_rss_bytes": 319864832,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "1995_240.wav",
+        "wall_s": 1.334,
+        "peak_rss_bytes": 320274432,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "260_240.wav",
+        "wall_s": 1.216,
+        "peak_rss_bytes": 320274432,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "1284.wav",
+        "wall_s": 2.219,
+        "peak_rss_bytes": 320684032,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "1995.wav",
+        "wall_s": 2.1531,
+        "peak_rss_bytes": 320765952,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "260.wav",
+        "wall_s": 2.0139,
+        "peak_rss_bytes": 320569344,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 0.5545,
+        "peak_rss_bytes": 349519872,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 0.5488,
+        "peak_rss_bytes": 352272384,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 0.6298,
+        "peak_rss_bytes": 350502912,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "1284_240.wav",
+        "wall_s": 3.2534,
+        "peak_rss_bytes": 386105344,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "1995_240.wav",
+        "wall_s": 2.8864,
+        "peak_rss_bytes": 385318912,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "260_240.wav",
+        "wall_s": 2.7006,
+        "peak_rss_bytes": 384385024,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "1284.wav",
+        "wall_s": 5.762,
+        "peak_rss_bytes": 391364608,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "1995.wav",
+        "wall_s": 5.5272,
+        "peak_rss_bytes": 391561216,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "260.wav",
+        "wall_s": 5.4598,
+        "peak_rss_bytes": 392855552,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 0.7398,
+        "peak_rss_bytes": 478429184,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 0.532,
+        "peak_rss_bytes": 479805440,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 0.6124,
+        "peak_rss_bytes": 479772672,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "1284_240.wav",
+        "wall_s": 2.4279,
+        "peak_rss_bytes": 511279104,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "1995_240.wav",
+        "wall_s": 2.2299,
+        "peak_rss_bytes": 516358144,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "260_240.wav",
+        "wall_s": 1.989,
+        "peak_rss_bytes": 517275648,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "1284.wav",
+        "wall_s": 3.9102,
+        "peak_rss_bytes": 526974976,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "1995.wav",
+        "wall_s": 3.796,
+        "peak_rss_bytes": 526172160,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "260.wav",
+        "wall_s": 3.6539,
+        "peak_rss_bytes": 529235968,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 0.633,
+        "peak_rss_bytes": 403980288,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 0.6442,
+        "peak_rss_bytes": 421462016,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 0.5548,
+        "peak_rss_bytes": 403816448,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "1284_240.wav",
+        "wall_s": 5.298,
+        "peak_rss_bytes": 487243776,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "1995_240.wav",
+        "wall_s": 3.8467,
+        "peak_rss_bytes": 485474304,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "260_240.wav",
+        "wall_s": 3.9898,
+        "peak_rss_bytes": 484982784,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "1284.wav",
+        "wall_s": 9.399,
+        "peak_rss_bytes": 493568000,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "1995.wav",
+        "wall_s": 8.4119,
+        "peak_rss_bytes": 494026752,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "260.wav",
+        "wall_s": 7.7196,
+        "peak_rss_bytes": 492765184,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 2.3259,
+        "peak_rss_bytes": 895516672,
+        "exit": 0,
+        "transcribe_s": 0.925,
+        "class": "30s"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 1.9203,
+        "peak_rss_bytes": 894746624,
+        "exit": 0,
+        "transcribe_s": 0.9058,
+        "class": "30s"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 1.7691,
+        "peak_rss_bytes": 893681664,
+        "exit": 0,
+        "transcribe_s": 0.738,
+        "class": "30s"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "1284_240.wav",
+        "wall_s": 7.1661,
+        "peak_rss_bytes": 1015250944,
+        "exit": 0,
+        "transcribe_s": 6.1154,
+        "class": "240s"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "1995_240.wav",
+        "wall_s": 6.7869,
+        "peak_rss_bytes": 1016758272,
+        "exit": 0,
+        "transcribe_s": 5.5446,
+        "class": "240s"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "260_240.wav",
+        "wall_s": 6.1501,
+        "peak_rss_bytes": 1015037952,
+        "exit": 0,
+        "transcribe_s": 5.1436,
+        "class": "240s"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "1284.wav",
+        "wall_s": 12.4715,
+        "peak_rss_bytes": 1230700544,
+        "exit": 0,
+        "transcribe_s": 11.4558,
+        "class": "full"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "1995.wav",
+        "wall_s": 12.1717,
+        "peak_rss_bytes": 1273577472,
+        "exit": 0,
+        "transcribe_s": 11.1314,
+        "class": "full"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "260.wav",
+        "wall_s": 11.8604,
+        "peak_rss_bytes": 1216757760,
+        "exit": 0,
+        "transcribe_s": 10.8006,
+        "class": "full"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 2.7279,
+        "peak_rss_bytes": 894009344,
+        "exit": 0,
+        "transcribe_s": 1.0417,
+        "class": "30s"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 3.5924,
+        "peak_rss_bytes": 895041536,
+        "exit": 0,
+        "transcribe_s": 1.0282,
+        "class": "30s"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 3.5551,
+        "peak_rss_bytes": 894337024,
+        "exit": 0,
+        "transcribe_s": 0.8584,
+        "class": "30s"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "1284_240.wav",
+        "wall_s": 10.2889,
+        "peak_rss_bytes": 1041154048,
+        "exit": 0,
+        "transcribe_s": 7.3292,
+        "class": "240s"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "1995_240.wav",
+        "wall_s": 9.294,
+        "peak_rss_bytes": 1041694720,
+        "exit": 0,
+        "transcribe_s": 6.6936,
+        "class": "240s"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "260_240.wav",
+        "wall_s": 9.3945,
+        "peak_rss_bytes": 976879616,
+        "exit": 0,
+        "transcribe_s": 6.3302,
+        "class": "240s"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "1284.wav",
+        "wall_s": 16.5773,
+        "peak_rss_bytes": 1150369792,
+        "exit": 0,
+        "transcribe_s": 13.205,
+        "class": "full"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "1995.wav",
+        "wall_s": 13.7673,
+        "peak_rss_bytes": 1172455424,
+        "exit": 0,
+        "transcribe_s": 12.0802,
+        "class": "full"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "260.wav",
+        "wall_s": 13.8283,
+        "peak_rss_bytes": 1158201344,
+        "exit": 0,
+        "transcribe_s": 12.2348,
+        "class": "full"
+       }
+      ],
+      "kept": true
+     },
+     {
+      "round": 2,
+      "state": {
+       "utc": "2026-12-25T23:00:25Z",
+       "load": [
+        4.0595703125,
+        2.9453125,
+        2.734375
+       ],
+       "therm": "Note: No thermal warning level has been recorded | Note: No performance warning level has been recorded | Note: No CPU power status has been recorded"
+      },
+      "canary_s": 3.4246,
+      "canary_exit": 0,
+      "runs": [
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 2.5163,
+        "peak_rss_bytes": 893403136,
+        "exit": 0,
+        "transcribe_s": 0.9773,
+        "class": "30s"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 2.2622,
+        "peak_rss_bytes": 892387328,
+        "exit": 0,
+        "transcribe_s": 0.8968,
+        "class": "30s"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 2.1033,
+        "peak_rss_bytes": 891944960,
+        "exit": 0,
+        "transcribe_s": 0.7691,
+        "class": "30s"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "1284_240.wav",
+        "wall_s": 12.3636,
+        "peak_rss_bytes": 981942272,
+        "exit": 0,
+        "transcribe_s": 10.4119,
+        "class": "240s"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "1995_240.wav",
+        "wall_s": 7.7274,
+        "peak_rss_bytes": 1042284544,
+        "exit": 0,
+        "transcribe_s": 6.3148,
+        "class": "240s"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "260_240.wav",
+        "wall_s": 7.1912,
+        "peak_rss_bytes": 1042694144,
+        "exit": 0,
+        "transcribe_s": 5.7747,
+        "class": "240s"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "1284.wav",
+        "wall_s": 14.6914,
+        "peak_rss_bytes": 1169653760,
+        "exit": 0,
+        "transcribe_s": 13.2706,
+        "class": "full"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "1995.wav",
+        "wall_s": 13.6229,
+        "peak_rss_bytes": 1174077440,
+        "exit": 0,
+        "transcribe_s": 12.1942,
+        "class": "full"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "260.wav",
+        "wall_s": 13.2016,
+        "peak_rss_bytes": 1158037504,
+        "exit": 0,
+        "transcribe_s": 11.771,
+        "class": "full"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 1.9685,
+        "peak_rss_bytes": 895156224,
+        "exit": 0,
+        "transcribe_s": 0.9428,
+        "class": "30s"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 1.965,
+        "peak_rss_bytes": 894599168,
+        "exit": 0,
+        "transcribe_s": 0.9236,
+        "class": "30s"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 1.802,
+        "peak_rss_bytes": 895107072,
+        "exit": 0,
+        "transcribe_s": 0.7751,
+        "class": "30s"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "1284_240.wav",
+        "wall_s": 7.4907,
+        "peak_rss_bytes": 1016086528,
+        "exit": 0,
+        "transcribe_s": 6.424,
+        "class": "240s"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "1995_240.wav",
+        "wall_s": 7.4068,
+        "peak_rss_bytes": 1016512512,
+        "exit": 0,
+        "transcribe_s": 6.2723,
+        "class": "240s"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "260_240.wav",
+        "wall_s": 7.0128,
+        "peak_rss_bytes": 1015365632,
+        "exit": 0,
+        "transcribe_s": 5.8661,
+        "class": "240s"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "1284.wav",
+        "wall_s": 14.6221,
+        "peak_rss_bytes": 1220886528,
+        "exit": 0,
+        "transcribe_s": 13.422,
+        "class": "full"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "1995.wav",
+        "wall_s": 14.2222,
+        "peak_rss_bytes": 1265631232,
+        "exit": 0,
+        "transcribe_s": 12.9154,
+        "class": "full"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "260.wav",
+        "wall_s": 13.9256,
+        "peak_rss_bytes": 1206206464,
+        "exit": 0,
+        "transcribe_s": 12.4557,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 7.9154,
+        "peak_rss_bytes": 416530432,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 1.1552,
+        "peak_rss_bytes": 421134336,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 0.7416,
+        "peak_rss_bytes": 403324928,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "1284_240.wav",
+        "wall_s": 5.5869,
+        "peak_rss_bytes": 485507072,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "1995_240.wav",
+        "wall_s": 4.0387,
+        "peak_rss_bytes": 485048320,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "260_240.wav",
+        "wall_s": 4.1217,
+        "peak_rss_bytes": 486719488,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "1284.wav",
+        "wall_s": 14.7902,
+        "peak_rss_bytes": 492716032,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "1995.wav",
+        "wall_s": 14.3156,
+        "peak_rss_bytes": 492060672,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "260.wav",
+        "wall_s": 17.8593,
+        "peak_rss_bytes": 493453312,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 1.9165,
+        "peak_rss_bytes": 452280320,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 1.2362,
+        "peak_rss_bytes": 480280576,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 1.5948,
+        "peak_rss_bytes": 461062144,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "1284_240.wav",
+        "wall_s": 6.3911,
+        "peak_rss_bytes": 514949120,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "1995_240.wav",
+        "wall_s": 6.6078,
+        "peak_rss_bytes": 516702208,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "260_240.wav",
+        "wall_s": 5.4605,
+        "peak_rss_bytes": 517865472,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "1284.wav",
+        "wall_s": 9.3811,
+        "peak_rss_bytes": 436486144,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "1995.wav",
+        "wall_s": 7.9702,
+        "peak_rss_bytes": 526450688,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "260.wav",
+        "wall_s": 4.1537,
+        "peak_rss_bytes": 527319040,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 0.6359,
+        "peak_rss_bytes": 351207424,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 0.5866,
+        "peak_rss_bytes": 350732288,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 0.5156,
+        "peak_rss_bytes": 350945280,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "1284_240.wav",
+        "wall_s": 3.9803,
+        "peak_rss_bytes": 385433600,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "1995_240.wav",
+        "wall_s": 3.0015,
+        "peak_rss_bytes": 385155072,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "260_240.wav",
+        "wall_s": 3.1212,
+        "peak_rss_bytes": 383877120,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "1284.wav",
+        "wall_s": 9.5044,
+        "peak_rss_bytes": 392298496,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "1995.wav",
+        "wall_s": 5.9989,
+        "peak_rss_bytes": 393035776,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "260.wav",
+        "wall_s": 5.7494,
+        "peak_rss_bytes": 392462336,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 0.4551,
+        "peak_rss_bytes": 320208896,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 0.4649,
+        "peak_rss_bytes": 320225280,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 0.3707,
+        "peak_rss_bytes": 320192512,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "1284_240.wav",
+        "wall_s": 1.4894,
+        "peak_rss_bytes": 320405504,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "1995_240.wav",
+        "wall_s": 1.5052,
+        "peak_rss_bytes": 320864256,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "260_240.wav",
+        "wall_s": 1.2611,
+        "peak_rss_bytes": 320552960,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "1284.wav",
+        "wall_s": 2.2694,
+        "peak_rss_bytes": 320733184,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "1995.wav",
+        "wall_s": 2.1214,
+        "peak_rss_bytes": 321650688,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "260.wav",
+        "wall_s": 2.2493,
+        "peak_rss_bytes": 320880640,
+        "exit": 0,
+        "class": "full"
+       }
+      ],
+      "kept": true
+     },
+     {
+      "round": 3,
+      "state": {
+       "utc": "2026-12-25T23:10:11Z",
+       "load": [
+        4.80029296875,
+        4.18359375,
+        3.4716796875
+       ],
+       "therm": "Note: No thermal warning level has been recorded | Note: No performance warning level has been recorded | Note: No CPU power status has been recorded"
+      },
+      "canary_s": 4.4723,
+      "canary_exit": 0,
+      "runs": [
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 0.5386,
+        "peak_rss_bytes": 320307200,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 0.4568,
+        "peak_rss_bytes": 320208896,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 0.3674,
+        "peak_rss_bytes": 320208896,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "1284_240.wav",
+        "wall_s": 1.4285,
+        "peak_rss_bytes": 321028096,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "1995_240.wav",
+        "wall_s": 1.3581,
+        "peak_rss_bytes": 320405504,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "260_240.wav",
+        "wall_s": 1.3521,
+        "peak_rss_bytes": 320421888,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "1284.wav",
+        "wall_s": 2.3675,
+        "peak_rss_bytes": 321159168,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "1995.wav",
+        "wall_s": 2.0758,
+        "peak_rss_bytes": 320864256,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "260.wav",
+        "wall_s": 2.9003,
+        "peak_rss_bytes": 321699840,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 0.6949,
+        "peak_rss_bytes": 349683712,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 0.9421,
+        "peak_rss_bytes": 352157696,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 0.7743,
+        "peak_rss_bytes": 349126656,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "1284_240.wav",
+        "wall_s": 3.2145,
+        "peak_rss_bytes": 385253376,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "1995_240.wav",
+        "wall_s": 2.9162,
+        "peak_rss_bytes": 384614400,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "260_240.wav",
+        "wall_s": 2.8883,
+        "peak_rss_bytes": 384122880,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "1284.wav",
+        "wall_s": 7.4186,
+        "peak_rss_bytes": 391725056,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "1995.wav",
+        "wall_s": 11.1665,
+        "peak_rss_bytes": 392380416,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "260.wav",
+        "wall_s": 7.5178,
+        "peak_rss_bytes": 391610368,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 0.8046,
+        "peak_rss_bytes": 475611136,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 1.0374,
+        "peak_rss_bytes": 475267072,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 1.1283,
+        "peak_rss_bytes": 476659712,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "1284_240.wav",
+        "wall_s": 4.5493,
+        "peak_rss_bytes": 515325952,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "1995_240.wav",
+        "wall_s": 4.5413,
+        "peak_rss_bytes": 505495552,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "260_240.wav",
+        "wall_s": 5.1617,
+        "peak_rss_bytes": 516538368,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "1284.wav",
+        "wall_s": 8.4056,
+        "peak_rss_bytes": 525680640,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "1995.wav",
+        "wall_s": 3.7597,
+        "peak_rss_bytes": 527286272,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "260.wav",
+        "wall_s": 4.2561,
+        "peak_rss_bytes": 527630336,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 0.6722,
+        "peak_rss_bytes": 404520960,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 0.6169,
+        "peak_rss_bytes": 420659200,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 0.5801,
+        "peak_rss_bytes": 404357120,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "1284_240.wav",
+        "wall_s": 6.0905,
+        "peak_rss_bytes": 486342656,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "1995_240.wav",
+        "wall_s": 7.3739,
+        "peak_rss_bytes": 486391808,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "260_240.wav",
+        "wall_s": 6.9665,
+        "peak_rss_bytes": 485392384,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "1284.wav",
+        "wall_s": 12.6939,
+        "peak_rss_bytes": 494387200,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "1995.wav",
+        "wall_s": 11.8801,
+        "peak_rss_bytes": 492896256,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "260.wav",
+        "wall_s": 15.5582,
+        "peak_rss_bytes": 495910912,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 3.5235,
+        "peak_rss_bytes": 891502592,
+        "exit": 0,
+        "transcribe_s": 1.0776,
+        "class": "30s"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 3.0848,
+        "peak_rss_bytes": 895336448,
+        "exit": 0,
+        "transcribe_s": 1.83,
+        "class": "30s"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 4.3478,
+        "peak_rss_bytes": 894140416,
+        "exit": 0,
+        "transcribe_s": 2.3279,
+        "class": "30s"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "1284_240.wav",
+        "wall_s": 12.571,
+        "peak_rss_bytes": 1017610240,
+        "exit": 0,
+        "transcribe_s": 11.3756,
+        "class": "240s"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "1995_240.wav",
+        "wall_s": 6.5416,
+        "peak_rss_bytes": 1015283712,
+        "exit": 0,
+        "transcribe_s": 5.5156,
+        "class": "240s"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "260_240.wav",
+        "wall_s": 7.4969,
+        "peak_rss_bytes": 1014808576,
+        "exit": 0,
+        "transcribe_s": 6.1616,
+        "class": "240s"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "1284.wav",
+        "wall_s": 25.9832,
+        "peak_rss_bytes": 1194639360,
+        "exit": 0,
+        "transcribe_s": 21.981,
+        "class": "full"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "1995.wav",
+        "wall_s": 28.8066,
+        "peak_rss_bytes": 1192443904,
+        "exit": 0,
+        "transcribe_s": 24.5417,
+        "class": "full"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "260.wav",
+        "wall_s": 28.6166,
+        "peak_rss_bytes": 1202012160,
+        "exit": 0,
+        "transcribe_s": 25.6249,
+        "class": "full"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 3.1463,
+        "peak_rss_bytes": 872022016,
+        "exit": 0,
+        "transcribe_s": 1.0556,
+        "class": "30s"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 7.6662,
+        "peak_rss_bytes": 894091264,
+        "exit": 0,
+        "transcribe_s": 3.3371,
+        "class": "30s"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 2.2653,
+        "peak_rss_bytes": 889765888,
+        "exit": 0,
+        "transcribe_s": 0.8319,
+        "class": "30s"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "1284_240.wav",
+        "wall_s": 9.3297,
+        "peak_rss_bytes": 1041956864,
+        "exit": 0,
+        "transcribe_s": 7.1728,
+        "class": "240s"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "1995_240.wav",
+        "wall_s": 15.7343,
+        "peak_rss_bytes": 965541888,
+        "exit": 0,
+        "transcribe_s": 13.3715,
+        "class": "240s"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "260_240.wav",
+        "wall_s": 10.0182,
+        "peak_rss_bytes": 995131392,
+        "exit": 0,
+        "transcribe_s": 8.0653,
+        "class": "240s"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "1284.wav",
+        "wall_s": 24.1127,
+        "peak_rss_bytes": 1161887744,
+        "exit": 0,
+        "transcribe_s": 22.4853,
+        "class": "full"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "1995.wav",
+        "wall_s": 16.15,
+        "peak_rss_bytes": 1176371200,
+        "exit": 0,
+        "transcribe_s": 14.3336,
+        "class": "full"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "260.wav",
+        "wall_s": 19.8947,
+        "peak_rss_bytes": 1156431872,
+        "exit": 0,
+        "transcribe_s": 18.1891,
+        "class": "full"
+       }
+      ],
+      "kept": false
+     },
+     {
+      "round": 4,
+      "state": {
+       "utc": "2026-12-25T23:21:06Z",
+       "load": [
+        8.53857421875,
+        7.8662109375,
+        6.10888671875
+       ],
+       "therm": "Note: No thermal warning level has been recorded | Note: No performance warning level has been recorded | Note: No CPU power status has been recorded"
+      },
+      "canary_s": 6.3048,
+      "canary_exit": 0,
+      "runs": [
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 2.4742,
+        "peak_rss_bytes": 892665856,
+        "exit": 0,
+        "transcribe_s": 1.0402,
+        "class": "30s"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 2.3441,
+        "peak_rss_bytes": 892846080,
+        "exit": 0,
+        "transcribe_s": 0.9208,
+        "class": "30s"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 6.3574,
+        "peak_rss_bytes": 894386176,
+        "exit": 0,
+        "transcribe_s": 1.8893,
+        "class": "30s"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "1284_240.wav",
+        "wall_s": 8.3324,
+        "peak_rss_bytes": 1038581760,
+        "exit": 0,
+        "transcribe_s": 6.9567,
+        "class": "240s"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "1995_240.wav",
+        "wall_s": 10.4114,
+        "peak_rss_bytes": 1040842752,
+        "exit": 0,
+        "transcribe_s": 8.9437,
+        "class": "240s"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "260_240.wav",
+        "wall_s": 7.6263,
+        "peak_rss_bytes": 1040744448,
+        "exit": 0,
+        "transcribe_s": 6.1319,
+        "class": "240s"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "1284.wav",
+        "wall_s": 36.7113,
+        "peak_rss_bytes": 1163460608,
+        "exit": 0,
+        "transcribe_s": 34.7994,
+        "class": "full"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "1995.wav",
+        "wall_s": 26.7828,
+        "peak_rss_bytes": 971603968,
+        "exit": 0,
+        "transcribe_s": 23.7438,
+        "class": "full"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "260.wav",
+        "wall_s": 19.2825,
+        "peak_rss_bytes": 983351296,
+        "exit": 0,
+        "transcribe_s": 17.3386,
+        "class": "full"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 4.4135,
+        "peak_rss_bytes": 893485056,
+        "exit": 0,
+        "transcribe_s": 1.2415,
+        "class": "30s"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 2.1246,
+        "peak_rss_bytes": 895320064,
+        "exit": 0,
+        "transcribe_s": 1.0016,
+        "class": "30s"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 1.8536,
+        "peak_rss_bytes": 895647744,
+        "exit": 0,
+        "transcribe_s": 0.7904,
+        "class": "30s"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "1284_240.wav",
+        "wall_s": 14.302,
+        "peak_rss_bytes": 1017430016,
+        "exit": 0,
+        "transcribe_s": 13.0947,
+        "class": "240s"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "1995_240.wav",
+        "wall_s": 6.8756,
+        "peak_rss_bytes": 1010630656,
+        "exit": 0,
+        "transcribe_s": 5.7495,
+        "class": "240s"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "260_240.wav",
+        "wall_s": 7.7738,
+        "peak_rss_bytes": 1014890496,
+        "exit": 0,
+        "transcribe_s": 6.626,
+        "class": "240s"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "1284.wav",
+        "wall_s": 17.4389,
+        "peak_rss_bytes": 1232109568,
+        "exit": 0,
+        "transcribe_s": 16.2792,
+        "class": "full"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "1995.wav",
+        "wall_s": 21.4075,
+        "peak_rss_bytes": 1270693888,
+        "exit": 0,
+        "transcribe_s": 18.0578,
+        "class": "full"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "260.wav",
+        "wall_s": 22.5078,
+        "peak_rss_bytes": 1208729600,
+        "exit": 0,
+        "transcribe_s": 21.1031,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 0.8392,
+        "peak_rss_bytes": 405209088,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 0.6277,
+        "peak_rss_bytes": 421068800,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 1.2004,
+        "peak_rss_bytes": 406536192,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "1284_240.wav",
+        "wall_s": 6.039,
+        "peak_rss_bytes": 487079936,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "1995_240.wav",
+        "wall_s": 5.3413,
+        "peak_rss_bytes": 486555648,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "260_240.wav",
+        "wall_s": 4.2939,
+        "peak_rss_bytes": 486981632,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "1284.wav",
+        "wall_s": 12.7678,
+        "peak_rss_bytes": 494944256,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "1995.wav",
+        "wall_s": 17.9588,
+        "peak_rss_bytes": 494534656,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "260.wav",
+        "wall_s": 9.0189,
+        "peak_rss_bytes": 493600768,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 0.7326,
+        "peak_rss_bytes": 478019584,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 0.6657,
+        "peak_rss_bytes": 478117888,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 0.5769,
+        "peak_rss_bytes": 479838208,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "1284_240.wav",
+        "wall_s": 2.3584,
+        "peak_rss_bytes": 517718016,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "1995_240.wav",
+        "wall_s": 3.5698,
+        "peak_rss_bytes": 505806848,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "260_240.wav",
+        "wall_s": 3.6377,
+        "peak_rss_bytes": 516243456,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "1284.wav",
+        "wall_s": 7.2439,
+        "peak_rss_bytes": 527138816,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "1995.wav",
+        "wall_s": 3.7052,
+        "peak_rss_bytes": 528564224,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "260.wav",
+        "wall_s": 3.6001,
+        "peak_rss_bytes": 527417344,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 0.6672,
+        "peak_rss_bytes": 352649216,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 0.5173,
+        "peak_rss_bytes": 351846400,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 0.4825,
+        "peak_rss_bytes": 351584256,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "1284_240.wav",
+        "wall_s": 3.3486,
+        "peak_rss_bytes": 385662976,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "1995_240.wav",
+        "wall_s": 3.1225,
+        "peak_rss_bytes": 385335296,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "260_240.wav",
+        "wall_s": 3.422,
+        "peak_rss_bytes": 386072576,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "1284.wav",
+        "wall_s": 7.0562,
+        "peak_rss_bytes": 393101312,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "1995.wav",
+        "wall_s": 5.6166,
+        "peak_rss_bytes": 391544832,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "260.wav",
+        "wall_s": 6.406,
+        "peak_rss_bytes": 393691136,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 0.4772,
+        "peak_rss_bytes": 320208896,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 0.5022,
+        "peak_rss_bytes": 320274432,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 0.4486,
+        "peak_rss_bytes": 320176128,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "1284_240.wav",
+        "wall_s": 1.3826,
+        "peak_rss_bytes": 320503808,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "1995_240.wav",
+        "wall_s": 1.3936,
+        "peak_rss_bytes": 320503808,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "260_240.wav",
+        "wall_s": 1.2283,
+        "peak_rss_bytes": 320503808,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "1284.wav",
+        "wall_s": 2.3893,
+        "peak_rss_bytes": 320864256,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "1995.wav",
+        "wall_s": 2.0445,
+        "peak_rss_bytes": 320798720,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "260.wav",
+        "wall_s": 2.1074,
+        "peak_rss_bytes": 320749568,
+        "exit": 0,
+        "class": "full"
+       }
+      ],
+      "kept": false
+     },
+     {
+      "round": 5,
+      "state": {
+       "utc": "2026-12-25T23:31:33Z",
+       "load": [
+        3.685546875,
+        6.95556640625,
+        6.9384765625
+       ],
+       "therm": "Note: No thermal warning level has been recorded | Note: No performance warning level has been recorded | Note: No CPU power status has been recorded"
+      },
+      "canary_s": 3.8283,
+      "canary_exit": 0,
+      "runs": [
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 0.4606,
+        "peak_rss_bytes": 320126976,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 0.4747,
+        "peak_rss_bytes": 320143360,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 0.4213,
+        "peak_rss_bytes": 320159744,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "1284_240.wav",
+        "wall_s": 1.3821,
+        "peak_rss_bytes": 320405504,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "1995_240.wav",
+        "wall_s": 1.3529,
+        "peak_rss_bytes": 320454656,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "260_240.wav",
+        "wall_s": 1.3538,
+        "peak_rss_bytes": 321077248,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "1284.wav",
+        "wall_s": 2.88,
+        "peak_rss_bytes": 320815104,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "1995.wav",
+        "wall_s": 2.6261,
+        "peak_rss_bytes": 321306624,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "260.wav",
+        "wall_s": 2.5547,
+        "peak_rss_bytes": 320716800,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 0.7997,
+        "peak_rss_bytes": 348979200,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 0.6742,
+        "peak_rss_bytes": 351780864,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 0.7361,
+        "peak_rss_bytes": 351682560,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "1284_240.wav",
+        "wall_s": 5.5734,
+        "peak_rss_bytes": 384598016,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "1995_240.wav",
+        "wall_s": 3.7755,
+        "peak_rss_bytes": 385417216,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "260_240.wav",
+        "wall_s": 3.5014,
+        "peak_rss_bytes": 384794624,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "1284.wav",
+        "wall_s": 7.4371,
+        "peak_rss_bytes": 392134656,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "1995.wav",
+        "wall_s": 7.2662,
+        "peak_rss_bytes": 391938048,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "260.wav",
+        "wall_s": 5.8477,
+        "peak_rss_bytes": 392265728,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 0.8036,
+        "peak_rss_bytes": 478199808,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 0.6367,
+        "peak_rss_bytes": 478298112,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 0.893,
+        "peak_rss_bytes": 478150656,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "1284_240.wav",
+        "wall_s": 2.3774,
+        "peak_rss_bytes": 504496128,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "1995_240.wav",
+        "wall_s": 2.3272,
+        "peak_rss_bytes": 516292608,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "260_240.wav",
+        "wall_s": 2.3837,
+        "peak_rss_bytes": 510853120,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "1284.wav",
+        "wall_s": 5.1442,
+        "peak_rss_bytes": 525303808,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "1995.wav",
+        "wall_s": 4.5085,
+        "peak_rss_bytes": 527925248,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "260.wav",
+        "wall_s": 4.0096,
+        "peak_rss_bytes": 524320768,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 0.7113,
+        "peak_rss_bytes": 404389888,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 0.6811,
+        "peak_rss_bytes": 421462016,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 0.5839,
+        "peak_rss_bytes": 403914752,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "1284_240.wav",
+        "wall_s": 4.6862,
+        "peak_rss_bytes": 485867520,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "1995_240.wav",
+        "wall_s": 4.0636,
+        "peak_rss_bytes": 485294080,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "260_240.wav",
+        "wall_s": 3.6641,
+        "peak_rss_bytes": 484737024,
+        "exit": 0,
+        "class": "240s"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "1284.wav",
+        "wall_s": 11.0433,
+        "peak_rss_bytes": 494764032,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "1995.wav",
+        "wall_s": 12.0457,
+        "peak_rss_bytes": 493289472,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "260.wav",
+        "wall_s": 7.8138,
+        "peak_rss_bytes": 492453888,
+        "exit": 0,
+        "class": "full"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 2.661,
+        "peak_rss_bytes": 895041536,
+        "exit": 0,
+        "transcribe_s": 0.952,
+        "class": "30s"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 2.3611,
+        "peak_rss_bytes": 894582784,
+        "exit": 0,
+        "transcribe_s": 1.1604,
+        "class": "30s"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 1.9287,
+        "peak_rss_bytes": 894976000,
+        "exit": 0,
+        "transcribe_s": 0.8111,
+        "class": "30s"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "1284_240.wav",
+        "wall_s": 7.9042,
+        "peak_rss_bytes": 1016610816,
+        "exit": 0,
+        "transcribe_s": 6.7542,
+        "class": "240s"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "1995_240.wav",
+        "wall_s": 37.5837,
+        "peak_rss_bytes": 1018642432,
+        "exit": 0,
+        "transcribe_s": 34.5293,
+        "class": "240s"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "260_240.wav",
+        "wall_s": 17.855,
+        "peak_rss_bytes": 1015119872,
+        "exit": 0,
+        "transcribe_s": 13.943,
+        "class": "240s"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "1284.wav",
+        "wall_s": 17.3935,
+        "peak_rss_bytes": 1222836224,
+        "exit": 0,
+        "transcribe_s": 16.2167,
+        "class": "full"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "1995.wav",
+        "wall_s": 49.5922,
+        "peak_rss_bytes": 1266909184,
+        "exit": 0,
+        "transcribe_s": 47.8324,
+        "class": "full"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "260.wav",
+        "wall_s": 24.2434,
+        "peak_rss_bytes": 1210400768,
+        "exit": 0,
+        "transcribe_s": 22.5492,
+        "class": "full"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 11.6372,
+        "peak_rss_bytes": 893648896,
+        "exit": 0,
+        "transcribe_s": 6.4351,
+        "class": "30s"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 4.1008,
+        "peak_rss_bytes": 894795776,
+        "exit": 0,
+        "transcribe_s": 1.0017,
+        "class": "30s"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 3.1201,
+        "peak_rss_bytes": 894435328,
+        "exit": 0,
+        "transcribe_s": 0.925,
+        "class": "30s"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "1284_240.wav",
+        "wall_s": 8.6965,
+        "peak_rss_bytes": 1040236544,
+        "exit": 0,
+        "transcribe_s": 7.2257,
+        "class": "240s"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "1995_240.wav",
+        "wall_s": 7.8369,
+        "peak_rss_bytes": 1041645568,
+        "exit": 0,
+        "transcribe_s": 6.3589,
+        "class": "240s"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "260_240.wav",
+        "wall_s": 7.5434,
+        "peak_rss_bytes": 1045004288,
+        "exit": 0,
+        "transcribe_s": 6.0735,
+        "class": "240s"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "1284.wav",
+        "wall_s": 16.9377,
+        "peak_rss_bytes": 1171931136,
+        "exit": 0,
+        "transcribe_s": 15.2992,
+        "class": "full"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "1995.wav",
+        "wall_s": 28.2681,
+        "peak_rss_bytes": 1167654912,
+        "exit": 0,
+        "transcribe_s": 25.0743,
+        "class": "full"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "260.wav",
+        "wall_s": 29.1635,
+        "peak_rss_bytes": 1040613376,
+        "exit": 0,
+        "transcribe_s": 22.2395,
+        "class": "full"
+       }
+      ],
+      "kept": false
+     }
+    ],
+    "discarded": 3,
+    "summary": {
+     "30s": {
+      "whisper.blood": {
+       "median_s": 1.307,
+       "min_s": 1.291,
+       "max_s": 1.323,
+       "peak_rss_mb": 305.4
+      },
+      "whisper.cpp greedy": {
+       "median_s": 1.736,
+       "min_s": 1.733,
+       "max_s": 1.738,
+       "peak_rss_mb": 336.0,
+       "times_slower_than_whisper_blood": 1.33
+      },
+      "whisper.cpp parallel": {
+       "median_s": 3.316,
+       "min_s": 1.884,
+       "max_s": 4.748,
+       "peak_rss_mb": 458.0,
+       "times_slower_than_whisper_blood": 2.54
+      },
+      "whisper.cpp default": {
+       "median_s": 5.822,
+       "min_s": 1.832,
+       "max_s": 9.812,
+       "peak_rss_mb": 401.9,
+       "times_slower_than_whisper_blood": 4.45
+      },
+      "openai cpu fp32": {
+       "median_s": 5.875,
+       "min_s": 5.736,
+       "max_s": 6.015,
+       "peak_rss_mb": 854.0,
+       "transcribe_only_median_s": 2.605,
+       "times_slower_than_whisper_blood": 4.5
+      },
+      "openai mps fp16": {
+       "median_s": 8.379,
+       "min_s": 6.882,
+       "max_s": 9.875,
+       "peak_rss_mb": 853.6,
+       "transcribe_only_median_s": 2.786,
+       "times_slower_than_whisper_blood": 6.41
+      }
+     },
+     "240s": {
+      "whisper.blood": {
+       "median_s": 4.124,
+       "min_s": 3.992,
+       "max_s": 4.256,
+       "peak_rss_mb": 306.0
+      },
+      "whisper.cpp greedy": {
+       "median_s": 9.472,
+       "min_s": 8.84,
+       "max_s": 10.103,
+       "peak_rss_mb": 368.2,
+       "times_slower_than_whisper_blood": 2.3
+      },
+      "whisper.cpp parallel": {
+       "median_s": 12.553,
+       "min_s": 6.647,
+       "max_s": 18.459,
+       "peak_rss_mb": 493.9,
+       "times_slower_than_whisper_blood": 3.04
+      },
+      "whisper.cpp default": {
+       "median_s": 13.441,
+       "min_s": 13.134,
+       "max_s": 13.747,
+       "peak_rss_mb": 464.7,
+       "times_slower_than_whisper_blood": 3.26
+      },
+      "openai cpu fp32": {
+       "median_s": 21.007,
+       "min_s": 20.103,
+       "max_s": 21.91,
+       "peak_rss_mb": 969.7,
+       "transcribe_only_median_s": 17.683,
+       "times_slower_than_whisper_blood": 5.09
+      },
+      "openai mps fp16": {
+       "median_s": 28.13,
+       "min_s": 27.282,
+       "max_s": 28.977,
+       "peak_rss_mb": 994.4,
+       "transcribe_only_median_s": 21.427,
+       "times_slower_than_whisper_blood": 6.82
+      }
+     },
+     "full": {
+      "whisper.blood": {
+       "median_s": 6.513,
+       "min_s": 6.386,
+       "max_s": 6.64,
+       "peak_rss_mb": 306.8
+      },
+      "whisper.cpp greedy": {
+       "median_s": 19.001,
+       "min_s": 16.749,
+       "max_s": 21.253,
+       "peak_rss_mb": 374.8,
+       "times_slower_than_whisper_blood": 2.92
+      },
+      "whisper.cpp parallel": {
+       "median_s": 16.433,
+       "min_s": 11.36,
+       "max_s": 21.505,
+       "peak_rss_mb": 504.7,
+       "times_slower_than_whisper_blood": 2.52
+      },
+      "whisper.cpp default": {
+       "median_s": 36.248,
+       "min_s": 25.53,
+       "max_s": 46.965,
+       "peak_rss_mb": 471.1,
+       "times_slower_than_whisper_blood": 5.57
+      },
+      "openai cpu fp32": {
+       "median_s": 39.637,
+       "min_s": 36.504,
+       "max_s": 42.77,
+       "peak_rss_mb": 1214.6,
+       "transcribe_only_median_s": 36.09,
+       "times_slower_than_whisper_blood": 6.09
+      },
+      "openai mps fp16": {
+       "median_s": 42.844,
+       "min_s": 41.516,
+       "max_s": 44.173,
+       "peak_rss_mb": 1119.7,
+       "transcribe_only_median_s": 37.378,
+       "times_slower_than_whisper_blood": 6.58
+      }
+     }
+    }
+   },
+   "wer": {
+    "whisper.blood": {
+     "wer_pct": 3.414,
+     "words": 6825,
+     "files": {
+      "1284": {
+       "wer_pct": 1.986,
+       "wall_s": 4.0513,
+       "exit": 0
+      },
+      "1320": {
+       "wer_pct": 3.047,
+       "wall_s": 3.6671,
+       "exit": 0
+      },
+      "1995": {
+       "wer_pct": 3.846,
+       "wall_s": 2.8217,
+       "exit": 0
+      },
+      "2094": {
+       "wer_pct": 4.709,
+       "wall_s": 2.3544,
+       "exit": 0
+      },
+      "260": {
+       "wer_pct": 3.683,
+       "wall_s": 2.8253,
+       "exit": 0
+      }
+     }
+    },
+    "whisper.cpp greedy": {
+     "wer_pct": 3.37,
+     "words": 6825,
+     "files": {
+      "1284": {
+       "wer_pct": 1.986,
+       "wall_s": 16.1917,
+       "exit": 0
+      },
+      "1320": {
+       "wer_pct": 2.979,
+       "wall_s": 20.9584,
+       "exit": 0
+      },
+      "1995": {
+       "wer_pct": 3.532,
+       "wall_s": 8.7653,
+       "exit": 0
+      },
+      "2094": {
+       "wer_pct": 4.709,
+       "wall_s": 7.9267,
+       "exit": 0
+      },
+      "260": {
+       "wer_pct": 3.84,
+       "wall_s": 7.6572,
+       "exit": 0
+      }
+     }
+    },
+    "whisper.cpp parallel": {
+     "wer_pct": 4.176,
+     "words": 6825,
+     "files": {
+      "1284": {
+       "wer_pct": 4.041,
+       "wall_s": 10.7174,
+       "exit": 0
+      },
+      "1320": {
+       "wer_pct": 2.979,
+       "wall_s": 11.103,
+       "exit": 0
+      },
+      "1995": {
+       "wer_pct": 3.532,
+       "wall_s": 11.7955,
+       "exit": 0
+      },
+      "2094": {
+       "wer_pct": 5.456,
+       "wall_s": 13.2675,
+       "exit": 0
+      },
+      "260": {
+       "wer_pct": 5.016,
+       "wall_s": 15.2668,
+       "exit": 0
+      }
+     }
+    },
+    "whisper.cpp default": {
+     "wer_pct": 3.121,
+     "words": 6825,
+     "files": {
+      "1284": {
+       "wer_pct": 1.781,
+       "wall_s": 25.8264,
+       "exit": 0
+      },
+      "1320": {
+       "wer_pct": 2.37,
+       "wall_s": 20.0243,
+       "exit": 0
+      },
+      "1995": {
+       "wer_pct": 3.768,
+       "wall_s": 18.6465,
+       "exit": 0
+      },
+      "2094": {
+       "wer_pct": 4.933,
+       "wall_s": 23.8994,
+       "exit": 0
+      },
+      "260": {
+       "wer_pct": 2.978,
+       "wall_s": 28.3144,
+       "exit": 0
+      }
+     }
+    },
+    "openai cpu fp32": {
+     "wer_pct": 3.414,
+     "words": 6825,
+     "files": {
+      "1284": {
+       "wer_pct": 2.055,
+       "wall_s": 34.0943,
+       "exit": 0
+      },
+      "1320": {
+       "wer_pct": 2.844,
+       "wall_s": 16.3234,
+       "exit": 0
+      },
+      "1995": {
+       "wer_pct": 3.846,
+       "wall_s": 12.8147,
+       "exit": 0
+      },
+      "2094": {
+       "wer_pct": 4.783,
+       "wall_s": 12.9502,
+       "exit": 0
+      },
+      "260": {
+       "wer_pct": 3.762,
+       "wall_s": 36.7068,
+       "exit": 0
+      }
+     }
+    },
+    "openai mps fp16": {
+     "wer_pct": 3.473,
+     "words": 6825,
+     "files": {
+      "1284": {
+       "wer_pct": 2.055,
+       "wall_s": 58.7,
+       "exit": 0
+      },
+      "1320": {
+       "wer_pct": 2.844,
+       "wall_s": 26.1563,
+       "exit": 0
+      },
+      "1995": {
+       "wer_pct": 3.846,
+       "wall_s": 16.4027,
+       "exit": 0
+      },
+      "2094": {
+       "wer_pct": 5.082,
+       "wall_s": 13.6299,
+       "exit": 0
+      },
+      "260": {
+       "wer_pct": 3.762,
+       "wall_s": 13.5542,
+       "exit": 0
+      }
+     }
+    }
+   }
+  }
+ },
+ "end": {
+  "utc": "2026-12-25T23:53:49Z",
+  "load": [
+   3.28466796875,
+   5.23095703125,
+   6.02392578125
+  ],
+  "therm": "Note: No thermal warning level has been recorded | Note: No performance warning level has been recorded | Note: No CPU power status has been recorded"
+ }
+}

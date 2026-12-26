@@ -1,0 +1,53 @@
+/// Encoder for `enc_attn` in `attn_enc.metal`.
+namespace wb
+
+/// Queries per threadgroup (8 simdgroups of 16). Matches `attn_enc.metal`.
+priv const EA_QUERIES: u32 = 128
+
+@derive(Copy)
+pub struct EncAttnPipes { priv attn: Pipe }
+
+pub fn EncAttnPipes.open(g: Gpu, l: Lanes) -> EncAttnPipes needs { GpuSys } fails { GpuError } {
+    EncAttnPipes { attn: g.pipeline("enc_attn", l.consts(false, false))? }
+}
+
+/// out = softmax(q k / 8) v per 64-wide head, no mask. q, k, v, and out are f32
+/// [n_win][n_tok][64 * n_heads].
+pub fn EncAttnPipes.enc(p: EncAttnPipes, e: Enc, q: At, k: At, v: At, out: At, n_tok: u32, n_heads: u32, n_win: u32) needs { GpuSys } fails { GpuError } {
+    if n_tok < 16 { fail GpuError { message: "enc_attn needs at least 16 tokens, got $n_tok" } }
+    e.pipe(p.attn)?
+    e.buf(0, q.buf, q.off)?
+    e.buf(1, k.buf, k.off)?
+    e.buf(2, v.buf, v.off)?
+    e.buf(3, out.buf, out.off)?
+    e.params(4, [n_tok, n_heads, n_win, 0u32])?
+    e.dispatch([(n_tok + EA_QUERIES - 1) / EA_QUERIES, n_heads, n_win], [256u32, 1u32, 1u32])?
+}
+
+@derive(Copy)
+pub struct DecAttnPipes { priv attn: Pipe }
+
+pub fn DecAttnPipes.open(g: Gpu, l: Lanes) -> DecAttnPipes needs { GpuSys } fails { GpuError } {
+    DecAttnPipes { attn: g.pipeline("dec_attn", l.consts(false, false))? }
+}
+
+/// One query row per active row over a half KV cache. `k` and `v` point at one layer of a cache
+/// laid out [slot][layer][head][cap][64]; `slot_stride` is the elements per slot. Row r reads
+/// slot `slots[r]` and its first `lens[r]` tokens (1 to cap). `threads` is a multiple of 32 up
+/// to 1024: Gate 0 measured 128 for self attention and 512 for cross attention as the fastest.
+pub fn DecAttnPipes.enc(p: DecAttnPipes, e: Enc, q: At, k: At, v: At, out: At, slots: At, lens: At, n_heads: u32, cap: u32, slot_stride: u32, n_rows: u32, threads: u32) needs { GpuSys } fails { GpuError } {
+    if threads == 0 || threads > 1024 || threads % 32 != 0 { fail GpuError { message: "dec_attn runs 32 to 1024 threads in steps of 32, got $threads" } }
+    if n_rows == 0 { fail GpuError { message: "dec_attn: zero rows" } }
+    let groups = threads / 32
+    e.pipe(p.attn)?
+    e.buf(0, q.buf, q.off)?
+    e.buf(1, k.buf, k.off)?
+    e.buf(2, v.buf, v.off)?
+    e.buf(3, out.buf, out.off)?
+    e.params(4, [n_heads, cap, slot_stride, n_rows])?
+    e.buf(5, slots.buf, slots.off)?
+    e.buf(6, lens.buf, lens.off)?
+    e.tg_mem(0, (cap.to_u64() * 4 + 15) / 16 * 16)?
+    e.tg_mem(1, groups.to_u64() * 34 * 8)?
+    e.dispatch([n_heads, n_rows, 1u32], [threads, 1u32, 1u32])?
+}

@@ -1,0 +1,27 @@
+# Blood store and build outputs
+.blood/
+build/
+*.o
+*.a
+*.dylib
+*.metallib
+/whisper_blood
+/gate0_run
+
+# Data and third-party code, rebuilt by tests/get_data.sh
+models/
+audio/
+vendor/
+
+# Python and macOS
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+
+# Test outputs
+gate0/data/
+gate0/out/
+verify-output/
+tests/fixtures/
+bench/results/*.tmp

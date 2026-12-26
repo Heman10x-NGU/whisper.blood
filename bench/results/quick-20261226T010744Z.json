@@ -1,0 +1,359 @@
+{
+ "mode": "quick",
+ "machine": {
+  "cpu": "Apple M4",
+  "memory_bytes": 17179869184,
+  "macos": "27.2.1",
+  "power": [
+   "Now drawing from 'AC Power'"
+  ]
+ },
+ "start": {
+  "utc": "2026-12-26T01:06:03Z",
+  "load": [
+   1.857421875,
+   2.0439453125,
+   2.4150390625
+  ],
+  "therm": "Note: No thermal warning level has been recorded | Note: No performance warning level has been recorded | Note: No CPU power status has been recorded"
+ },
+ "binary_size": {
+  "whisper_blood_bytes": 402938,
+  "whisper_cli": {
+   "bytes": 8765552,
+   "files": {
+    "libggml-base.1.0.0.dylib": 773512,
+    "libggml-blas.1.0.0.dylib": 58776,
+    "libggml-cpu.1.0.0.dylib": 920848,
+    "libggml-metal.1.0.0.dylib": 5671864,
+    "libggml.1.0.0.dylib": 60096,
+    "libwhisper.1.9.6.dylib": 433136,
+    "whisper-cli": 847320
+   }
+  },
+  "python_site_packages_bytes": 818175108
+ },
+ "startup": {
+  "whisper.blood first launch of a fresh copy": {
+   "wall_s": 0.6456,
+   "exit": 0
+  },
+  "whisper.blood": {
+   "median_s": 0.9913,
+   "min_s": 0.3221,
+   "max_s": 0.9971,
+   "runs": [
+    0.3221,
+    0.9913,
+    0.9971
+   ],
+   "failed": 0
+  },
+  "whisper.cpp greedy": {
+   "median_s": 1.5323,
+   "min_s": 1.5227,
+   "max_s": 1.5338,
+   "runs": [
+    1.5227,
+    1.5338,
+    1.5323
+   ],
+   "failed": 0
+  },
+  "whisper.cpp parallel": {
+   "median_s": 0.8885,
+   "min_s": 0.8243,
+   "max_s": 0.8886,
+   "runs": [
+    0.8243,
+    0.8885,
+    0.8886
+   ],
+   "failed": 0
+  },
+  "whisper.cpp default": {
+   "median_s": 0.6052,
+   "min_s": 0.5654,
+   "max_s": 0.6346,
+   "runs": [
+    0.6052,
+    0.6346,
+    0.5654
+   ],
+   "failed": 0
+  },
+  "openai cpu fp32": {
+   "median_s": 1.4467,
+   "min_s": 1.3944,
+   "max_s": 2.2078,
+   "runs": [
+    2.2078,
+    1.4467,
+    1.3944
+   ],
+   "failed": 0
+  },
+  "openai mps fp16": {
+   "median_s": 1.7306,
+   "min_s": 1.7256,
+   "max_s": 1.7415,
+   "runs": [
+    1.7256,
+    1.7306,
+    1.7415
+   ],
+   "failed": 0
+  }
+ },
+ "models": {
+  "base.en": {
+   "bench": {
+    "rounds": [
+     {
+      "round": 1,
+      "state": {
+       "utc": "2026-12-26T01:06:44Z",
+       "load": [
+        1.83251953125,
+        1.99365234375,
+        2.37548828125
+       ],
+       "therm": "Note: No thermal warning level has been recorded | Note: No performance warning level has been recorded | Note: No CPU power status has been recorded"
+      },
+      "canary_s": 1.014,
+      "canary_exit": 0,
+      "runs": [
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 0.7594,
+        "peak_rss_bytes": 318357504,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 0.8982,
+        "peak_rss_bytes": 318324736,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.blood",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 0.7028,
+        "peak_rss_bytes": 318390272,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 1.2215,
+        "peak_rss_bytes": 349831168,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 1.1779,
+        "peak_rss_bytes": 350355456,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp greedy",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 1.0289,
+        "peak_rss_bytes": 349339648,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 1.3484,
+        "peak_rss_bytes": 478494720,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 1.0134,
+        "peak_rss_bytes": 475447296,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp parallel",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 1.1067,
+        "peak_rss_bytes": 477315072,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 1.6678,
+        "peak_rss_bytes": 406192128,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 1.5144,
+        "peak_rss_bytes": 420216832,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "whisper.cpp default",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 1.1809,
+        "peak_rss_bytes": 403013632,
+        "exit": 0,
+        "class": "30s"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 3.0372,
+        "peak_rss_bytes": 895500288,
+        "exit": 0,
+        "transcribe_s": 1.5385,
+        "class": "30s"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 4.7243,
+        "peak_rss_bytes": 896892928,
+        "exit": 0,
+        "transcribe_s": 2.4228,
+        "class": "30s"
+       },
+       {
+        "engine": "openai cpu fp32",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 3.5867,
+        "peak_rss_bytes": 896040960,
+        "exit": 0,
+        "transcribe_s": 1.6286,
+        "class": "30s"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "1284_30.wav",
+        "wall_s": 5.5999,
+        "peak_rss_bytes": 893976576,
+        "exit": 0,
+        "transcribe_s": 2.5348,
+        "class": "30s"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "1995_30.wav",
+        "wall_s": 5.1191,
+        "peak_rss_bytes": 892682240,
+        "exit": 0,
+        "transcribe_s": 2.2207,
+        "class": "30s"
+       },
+       {
+        "engine": "openai mps fp16",
+        "model": "base.en",
+        "file": "260_30.wav",
+        "wall_s": 4.4574,
+        "peak_rss_bytes": 893534208,
+        "exit": 0,
+        "transcribe_s": 1.7856,
+        "class": "30s"
+       }
+      ],
+      "kept": true
+     }
+    ],
+    "discarded": 0,
+    "summary": {
+     "30s": {
+      "whisper.blood": {
+       "median_s": 2.36,
+       "min_s": 2.36,
+       "max_s": 2.36,
+       "peak_rss_mb": 303.6
+      },
+      "whisper.cpp greedy": {
+       "median_s": 3.428,
+       "min_s": 3.428,
+       "max_s": 3.428,
+       "peak_rss_mb": 334.1,
+       "times_slower_than_whisper_blood": 1.45
+      },
+      "whisper.cpp parallel": {
+       "median_s": 3.469,
+       "min_s": 3.469,
+       "max_s": 3.469,
+       "peak_rss_mb": 456.3,
+       "times_slower_than_whisper_blood": 1.47
+      },
+      "whisper.cpp default": {
+       "median_s": 4.363,
+       "min_s": 4.363,
+       "max_s": 4.363,
+       "peak_rss_mb": 400.8,
+       "times_slower_than_whisper_blood": 1.85
+      },
+      "openai cpu fp32": {
+       "median_s": 11.348,
+       "min_s": 11.348,
+       "max_s": 11.348,
+       "peak_rss_mb": 855.3,
+       "transcribe_only_median_s": 5.59,
+       "times_slower_than_whisper_blood": 4.81
+      },
+      "openai mps fp16": {
+       "median_s": 15.176,
+       "min_s": 15.176,
+       "max_s": 15.176,
+       "peak_rss_mb": 852.6,
+       "transcribe_only_median_s": 6.541,
+       "times_slower_than_whisper_blood": 6.43
+      }
+     }
+    }
+   },
+   "wer": null
+  }
+ },
+ "end": {
+  "utc": "2026-12-26T01:07:44Z",
+  "load": [
+   1.87451171875,
+   1.9775390625,
+   2.34033203125
+  ],
+  "therm": "Note: No thermal warning level has been recorded | Note: No performance warning level has been recorded | Note: No CPU power status has been recorded"
+ }
+}

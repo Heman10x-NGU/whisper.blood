@@ -1,0 +1,13 @@
+/// Token bytes from the model file. IDs at or above `len()` are special tokens with no text.
+namespace wb
+
+pub struct Vocab { pub bytes: Vec<u8>, pub starts: Vec<u64> }
+
+pub fn Vocab.len(v: Vocab) -> u64 { v.starts.len() - 1 }
+
+/// Appends the bytes of token `id` to `out`. Special tokens add nothing.
+pub fn Vocab.push_token(v: Vocab, id: u32, mut out: Vec<u8>) {
+    let i = id.to_u64()
+    if i >= v.len() { return }
+    for k in v.starts[i]..v.starts[i + 1] { out.push(v.bytes[k]) }
+}

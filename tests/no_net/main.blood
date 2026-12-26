@@ -1,0 +1,9 @@
+/// Uses the network without the `.Net` capability, so Blood must refuse to build it.
+/// tests/check_no_net.sh expects that refusal. Never add `.Net` to this manifest.
+namespace no_net
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net } {
+    let fd = std.sys.Net.socket(.V4, .Stream) catch { std.sys.IoError { .. } => return 1u8 }
+    std.sys.Net.close_quiet(move fd)
+    0u8
+}
