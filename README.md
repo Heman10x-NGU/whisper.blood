@@ -4,14 +4,15 @@
 
 **Offline Whisper speech-to-text written from scratch in [Blood `0.0.22`](https://github.com/anomalyco/blood/releases/tag/v0.0.22) and Apple Metal**
 
-Unmodified `whisper.cpp` weights · **453 KB** binary · **8-lane** batched decoding · **24 min of speech in 6.4 s** on a fanless M4 Air (**223× real-time**), or 3.3 s with [`--trim`](#v2-chunks-trim-and-serve) · Zero `.Net` capability
+Unmodified `whisper.cpp` weights · **453 KB** binary · **24 min of speech in 3.31 s** with [`--trim`](#v2-chunks-trim-and-serve) (**432× real-time**, or **4.26 s / 336×** on stock weights) · **59 ms** warm `serve` mode · Zero `.Net` capability
 
 <p>
   <a href="https://github.com/Heman10x-NGU/whisper.blood/stargazers"><img src="https://img.shields.io/github/stars/Heman10x-NGU/whisper.blood?style=flat-square&color=E81728" alt="GitHub stars"></a>
   <img src="https://img.shields.io/badge/Blood-0.0.22-E81728?style=flat-square" alt="Blood 0.0.22">
   <img src="https://img.shields.io/badge/Apple_Silicon-Metal-111111?style=flat-square" alt="Apple Silicon Metal">
   <img src="https://img.shields.io/badge/binary-453_KB-E81728?style=flat-square" alt="453 KB binary">
-  <img src="https://img.shields.io/badge/speed-223x_realtime-E81728?style=flat-square" alt="223x real-time">
+  <img src="https://img.shields.io/badge/speed-432x_realtime-E81728?style=flat-square" alt="432x real-time">
+  <img src="https://img.shields.io/badge/serve-59_ms-111111?style=flat-square" alt="59 ms serve mode">
   <img src="https://img.shields.io/badge/network-zero_.Net_cap-111111?style=flat-square" alt="Zero network capability">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="MIT License"></a>
 </p>
@@ -82,19 +83,24 @@ The default mode is unchanged. Two new modes cut the recording at silences into 
 - `--trim` also shortens the encoder context to fit each 12 to 20 s chunk. **It requires FUTO's ACFT fine-tuned weights**, which are trained for short contexts. Do not use it with the stock weights.
 - `serve MODEL [--trim]` keeps the model loaded. It prints `ready`, then reads one WAV path per line on stdin and answers each with `ok<TAB>text` or `err<TAB>message`. Without `--trim` it is safe for the stock weights.
 
-| Whole-process time, median (M4 MacBook Air) | 3 full files (23.9 min) | `jfk.wav` (11 s) | Peak RAM (full files) | WER (5 full files) |
-|---|---:|---:|---:|---:|
-| `base.en`, default | 5.83 s | 0.170 s | 319 MB | 3.41% |
-| `base.en`, `--chunks` | 4.26 s | 0.167 s | 328 MB | 3.08% |
-| `base.en` ACFT, `--trim` | **3.31 s** | **0.133 s** | 332 MB | 3.24% |
-| `small.en` ACFT, `--trim` | 12.59 s | 0.272 s | 1,007 MB | **2.23%** |
+| Whole-process time, idle M4 MacBook Air | 3 full files (23.9 min) | Speed | `jfk.wav` (11 s) | LibriSpeech WER (5 files) | Google FLEURS `en_us` (100 clips) |
+|---|---:|---:|---:|---:|---:|
+| `whisper.blood` v2 (`base.en` ACFT, `--trim`) | **3.31 s** | **432×** | **133 ms** (`59 ms` `serve`) | 3.24% | 7.56%\* |
+| `whisper.blood` v2 (`base.en` stock, `--chunks`) | **4.26 s** | **336×** | 167 ms (`90 ms` `serve`) | **3.08%** | 8.02% |
+| `whisper.blood` v2 (`base.en` stock, default) | 5.83 s | 245× | 170 ms | 3.41% | 8.30% |
+| `dkaraush/tinyasr` (official Rust 4t CPU) | 9.43 s | 152× | 163 ms | 4.37% | 7.98% |
+| `whisper.cpp` (`base.en -p 4`, Metal) | 11.40 s | 126× | 429 ms | 4.18% | — |
+| `whisper.blood` v2 (`small.en` ACFT, `--trim`) | 12.59 s | 114× | 272 ms (`173 ms` `serve`) | **2.23%** | **5.60%** (stock) |
+| `whisper.cpp` (`base.en` greedy, Metal) | 16.75 s | 86× | 239 ms | 3.37% | — |
+| OpenAI Whisper (`base.en` GPU FP16, v1 ref) | 41.18 s | 35× | 1,726 ms | 3.47% | — |
 
-| `serve --trim` on `jfk.wav`, 40 requests back to back | Median | p95 | Resident memory, first to last |
-|---|---:|---:|---:|
-| `base.en` ACFT | 59 ms | 60 ms | 307 to 307 MB |
-| `small.en` ACFT | 173 ms | 174 ms | 958 to 958 MB |
+| `serve` mode on `jfk.wav`, 40 requests back to back | Median | p95 | Resident memory, first to last |
+|---|---:|---:|---|
+| `base.en` ACFT (`--trim`) | **59 ms** | 60 ms | 307 to 307 MB (`377 MB` flat footprint across 201 reqs) |
+| `base.en` stock (no `--trim`) | **90 ms** | 91 ms | 306 to 307 MB |
+| `small.en` ACFT (`--trim`) | **173 ms** | 174 ms | 958 to 958 MB |
 
-Medians of 3 runs (full files) and 5 runs (`jfk.wav`) on an idle, cool machine. WER uses the same 6,825 words as below. These runs did not include `whisper.cpp`; the comparison tables further down were measured with v1. On a hot fanless Air, expect slower times.
+Medians of 3 runs (full files) and 5 runs (`jfk.wav`) on a cool, idle M4 Air. LibriSpeech WER uses the same 6,825 words as below; FLEURS `en_us` uses the first 100 clips of the test split (2,144 words). `whisper.blood` v2 (`--chunks` / `--trim` / `serve`) outputs empty text (`0` hallucinations) on silence, 60 Hz hum, and white noise. \*Because FUTO trained ACFT with FLEURS English, the `5.60%` FLEURS score above is untouched stock `small.en` (`5.74%` with ACFT). TinyASR wins on 35 MB model size, 75 languages, and CPU portability. On a hot fanless Air, expect slower times.
 
 To get the ACFT weights (`numpy` required; for the larger model, replace every `base.en` with `small.en`):
 
@@ -203,7 +209,7 @@ bash tests/py.sh bench/run_bench.py --quick
 
 ## Current limits
 
-v1 supports English-only `base.en` and `small.en` (FP16 weights, greedy decoding, 16 kHz mono WAV, 1 to 8 lanes, Apple Silicon Metal). No multilingual models, quantized weights, beam search, word timestamps, live mic streaming, or HTTP server yet. See [docs/NOTES.md](docs/NOTES.md) for M4 Metal profiling numbers and numerical precision notes.
+v2 supports English-only `base.en` and `small.en` (FP16 weights, greedy decoding, 16 kHz mono WAV, 1 to 8 lanes default or up to 32 chained chunks with `--chunks`/`--trim`, plus local `serve` mode on Apple Silicon Metal). No multilingual models, quantized weights, beam search, word timestamps, live mic streaming, or HTTP server yet. See [docs/NOTES.md](docs/NOTES.md) for M4 Metal profiling numbers and numerical precision notes.
 
 ## Contributing
 
