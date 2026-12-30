@@ -4,9 +4,72 @@ namespace wb
 
 /// Frames per dispatch group, so the scratch buffers stay near 5 MB.
 priv const MEL_GROUP: u32 = 3000
+/// Maximum samples in a single streaming window (30 s at 16 kHz).
+pub const MAX_STREAM_SAMPLES: u32 = 480000
+priv const MAX_STREAM_EXT: u64 = 3002
 
 /// `buf` holds log10 mel values [n_frames + 2, 80] before normalizing; `energy` is per frame.
 pub struct Mel { pub buf: Buf, pub n_frames: u32, pub gmax: f32, pub energy: Vec<u64>, pub span: GpuSpan }
+
+/// Reusable GPU scratch buffers and pipelines for repeated <= 30 s streaming windows (zero per-step allocations).
+pub struct MelRunner {
+    pub pcm: Buf
+    pub logmel: Buf
+    priv energy: Buf
+    priv fmax: Buf
+    priv x: Buf
+    priv spec: Buf
+    priv audio: AudioPipes
+    priv mm: EncMatmulPipes
+}
+
+pub fn MelRunner.open(g: Gpu, l: Lanes) -> MelRunner needs { GpuSys } fails { GpuError } {
+    MelRunner {
+        pcm: g.buffer(MAX_STREAM_SAMPLES.to_u64() * 2)?,
+        logmel: g.buffer(MAX_STREAM_EXT * 80 * 4)?,
+        energy: g.buffer(MAX_STREAM_EXT * 8)?,
+        fmax: g.buffer(MAX_STREAM_EXT * 4)?,
+        x: g.buffer(MEL_GROUP.to_u64() * 416 * 4)?,
+        spec: g.buffer(MEL_GROUP.to_u64() * 402 * 4)?,
+        audio: AudioPipes.open(g, l)?,
+        mm: EncMatmulPipes.open(g, l)?,
+    }
+}
+
+/// Computes log-mel features for `pcm_bytes` (16-bit LE mono 16 kHz PCM, <= 30 s) into reusable buffers.
+pub fn MelRunner.run_pcm(mr: MelRunner, g: Gpu, m: Model, pcm_bytes: [u8]) -> Mel needs { GpuSys } fails { GpuError } {
+    let n_samples = (pcm_bytes.len() / 2).to_u32()
+    if n_samples == 0 || n_samples > MAX_STREAM_SAMPLES {
+        fail GpuError { message: "stream window has $n_samples samples, expected 1 to $MAX_STREAM_SAMPLES" }
+    }
+    let byte_len = n_samples.to_u64() * 2
+    mr.pcm.write(0, pcm_bytes[0..byte_len])?
+    let n = n_samples / 160
+    let n_ext = ((n_samples.to_u64() + 199) / 160 + 1).to_u32()
+    let pcm = At { buf: mr.pcm, off: 0 }
+    let e = g.begin()?
+    let first: u32 = 0
+    while first < n_ext {
+        let k = if n_ext - first < MEL_GROUP { n_ext - first } else { MEL_GROUP }
+        mr.audio.enc_unfold(e, pcm, At { buf: mr.x, off: 0 }, At { buf: mr.energy, off: 0 }, first, k, n_samples)?
+        e.barrier()?
+        mr.mm.enc_f32(e, m.weights, m.dft, At { buf: mr.x, off: 0 }, At { buf: mr.spec, off: 0 }, k)?
+        e.barrier()?
+        mr.audio.enc_mel_log(e, At { buf: mr.spec, off: 0 }, At { buf: m.weights, off: m.filters }, At { buf: mr.logmel, off: 0 }, At { buf: mr.fmax, off: 0 }, first, k)?
+        e.barrier()?
+        first += k
+    }
+    e.submit()?
+    let span = e.wait()?
+    let fb: Vec<u8> = Vec.filled(n_ext.to_u64() * 4, 0u8)
+    mr.fmax.read(0, mut fb)?
+    let gmax = std.f32.from_bits(std.bytes.load_u32_le(fb, 0))
+    for i in 1u64..n_ext.to_u64() {
+        let v = std.f32.from_bits(std.bytes.load_u32_le(fb, 4 * i))
+        if v > gmax { gmax = v }
+    }
+    Mel { buf: mr.logmel, n_frames: n, gmax: gmax, energy: [], span: span }
+}
 
 pub fn Mel.run(g: Gpu, m: Model, w: Wav, l: Lanes) -> Mel needs { GpuSys } fails { GpuError } {
     let n = w.n_samples / 160

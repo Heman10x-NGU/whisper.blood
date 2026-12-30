@@ -2,9 +2,10 @@
 ///   whisper_blood selfcheck
 ///   whisper_blood info MODEL
 ///   whisper_blood transcribe MODEL AUDIO.wav [--srt | --json] [--lanes N] [--stats]
+///   whisper_blood live MODEL [--jsonl | --plain] [--step-ms N] [--silence-ms N] [--max-window-ms N] [--vad-rms N] [--stats]
 namespace wb
 
-priv const USAGE: str = "usage: whisper_blood selfcheck | info MODEL | transcribe MODEL AUDIO.wav [--srt | --json] [--lanes N] [--stats]"
+priv const USAGE: str = "usage: whisper_blood selfcheck | info MODEL | transcribe MODEL AUDIO.wav [--srt | --json] [--lanes N] [--stats] | live MODEL [--jsonl | --plain] [--step-ms N] [--silence-ms N] [--max-window-ms N] [--vad-rms N] [--stats]"
 
 priv fn out_bytes(bytes: [u8]) needs { std.sys.Stdio } fails { GpuError } {
     try { std.sys.Stdio.write_out(bytes)? } catch {
@@ -88,6 +89,215 @@ priv fn selfcheck() needs { GpuSys, std.sys.Stdio } fails { GpuError } {
     std.sys.Stdio.eprintln("shaders ok, lane masks ${lanes.xa} ${lanes.xb}, max buffer ${g.info(0)}")
 }
 
+priv fn parse_u32_opt(name: str, val: str, lo: u64, hi: u64) -> u32 fails { GpuError } {
+    let bad = "$name needs a number from $lo to $hi, got '$val'"
+    let v = try { std.num.parse_u64(val)? } catch {
+        std.Malformed { .. } => fail GpuError { message: bad }
+        std.Overflow { .. } => fail GpuError { message: bad }
+    }
+    if v < lo || v > hi { fail GpuError { message: bad } }
+    v.to_u32()
+}
+
+priv fn read_stdin(mut into: std.bytes.Bytes) -> u64 needs { std.sys.Stdio } fails { GpuError } {
+    try { std.sys.Stdio.read_in(mut into)? } catch {
+        std.sys.IoError { .. } => fail GpuError { message: "cannot read from stdin" }
+    }
+}
+
+priv fn push_json_escaped(mut out: Vec<u8>, bytes: [u8]) {
+    for b in bytes {
+        if b == 34u8 { append_bytes(mut out, std.bytes.of_str("\\\"")) }
+        else if b == 92u8 { append_bytes(mut out, std.bytes.of_str("\\\\")) }
+        else if b == 10u8 { append_bytes(mut out, std.bytes.of_str("\\n")) }
+        else if b == 13u8 { append_bytes(mut out, std.bytes.of_str("\\r")) }
+        else if b == 9u8 { append_bytes(mut out, std.bytes.of_str("\\t")) }
+        else if b >= 32u8 { out.push(b) }
+    }
+}
+
+priv fn fmt_secs_f(frames: u32) -> str {
+    let rem = (frames % 100).to_u64()
+    if rem < 10 { "${frames / 100}.0$rem" } else { "${frames / 100}.$rem" }
+}
+
+priv fn append_bytes(mut dst: Vec<u8>, src: [u8]) {
+    for b in src { dst.push(b) }
+}
+
+priv fn emit_live_event(v: Vocab, ev: StreamEvent, mode: str, mut line_buf: Vec<u8>, mut had_partial: bool) needs { std.sys.Stdio } fails { GpuError } {
+    let conf_b = tokens_to_bytes(v, ev.confirmed, line_buf.len() == 0)
+    let part_b = tokens_to_bytes(v, ev.partial, line_buf.len() == 0 && conf_b.len() == 0)
+    if mode == "jsonl" {
+        if ev.is_final {
+            append_bytes(mut line_buf, conf_b)
+            if line_buf.len() > 0 {
+                let jb: Vec<u8> = []
+                append_bytes(mut jb, std.bytes.of_str("{\"type\":\"final\",\"start\":${fmt_secs_f(ev.start_frame)},\"end\":${fmt_secs_f(ev.end_frame)},\"text\":\""))
+                push_json_escaped(mut jb, line_buf)
+                append_bytes(mut jb, std.bytes.of_str("\"}\n"))
+                out_bytes(jb)?
+                line_buf.clear()
+            }
+        } else if conf_b.len() > 0 || part_b.len() > 0 {
+            append_bytes(mut line_buf, conf_b)
+            let jb: Vec<u8> = []
+            append_bytes(mut jb, std.bytes.of_str("{\"type\":\"partial\",\"start\":${fmt_secs_f(ev.start_frame)},\"end\":${fmt_secs_f(ev.end_frame)},\"confirmed\":\""))
+            push_json_escaped(mut jb, line_buf)
+            append_bytes(mut jb, std.bytes.of_str("\",\"partial\":\""))
+            push_json_escaped(mut jb, part_b)
+            append_bytes(mut jb, std.bytes.of_str("\"}\n"))
+            out_bytes(jb)?
+        }
+        return
+    }
+    if mode == "plain" {
+        if conf_b.len() > 0 {
+            append_bytes(mut line_buf, conf_b)
+            out_bytes(conf_b)?
+        }
+        if ev.is_final && line_buf.len() > 0 {
+            out("\n")?
+            line_buf.clear()
+        }
+        return
+    }
+    // Default interactive terminal mode: confirmed normal + live partial in dim gray, updated in place.
+    // Flush completed lines before 78 columns so `\r\x1b[K` never wraps across terminal rows.
+    append_bytes(mut line_buf, conf_b)
+    if ev.is_final {
+        if line_buf.len() > 0 {
+            let out_b: Vec<u8> = []
+            append_bytes(mut out_b, std.bytes.of_str("\r\x1b[K"))
+            append_bytes(mut out_b, line_buf)
+            out_b.push(10u8)
+            out_bytes(out_b)?
+            line_buf.clear()
+            had_partial = false
+        } else if had_partial {
+            out("\r\x1b[K")?
+            had_partial = false
+        }
+        return
+    }
+    // If confirmed text has grown near 80 columns, commit this line cleanly with a newline first.
+    if line_buf.len() >= 68 {
+        let out_b: Vec<u8> = []
+        append_bytes(mut out_b, std.bytes.of_str("\r\x1b[K"))
+        append_bytes(mut out_b, line_buf)
+        out_b.push(10u8)
+        out_bytes(out_b)?
+        line_buf.clear()
+        had_partial = false
+    }
+    if line_buf.len() > 0 || part_b.len() > 0 {
+        let out_b: Vec<u8> = []
+        append_bytes(mut out_b, std.bytes.of_str("\r\x1b[K"))
+        append_bytes(mut out_b, line_buf)
+        let budget = if line_buf.len() < 75 { 75u64 - line_buf.len() } else { 0u64 }
+        if part_b.len() > 0 && budget > 0 {
+            append_bytes(mut out_b, std.bytes.of_str("\x1b[2m"))
+            let show = if part_b.len() <= budget { part_b.len() } else { budget }
+            // Avoid slicing mid UTF-8 multibyte sequence (walk back over continuation bytes 10xxxxxx).
+            while show > 0 && show < part_b.len() && (part_b[show] & 192u8) == 128u8 { show -= 1 }
+            append_bytes(mut out_b, part_b.slice(0, show))
+            if show < part_b.len() { append_bytes(mut out_b, std.bytes.of_str("...")) }
+            append_bytes(mut out_b, std.bytes.of_str("\x1b[0m"))
+        }
+        out_bytes(out_b)?
+        had_partial = true
+    }
+}
+
+priv fn run_live_decode(g: Gpu, m: Model, mr: MelRunner, en: Encoder, dc: Decoder, mut st: StreamState, flush: bool, mode: str, mut line_buf: Vec<u8>, mut had_partial: bool, mut decode_ns_total: u64) needs { GpuSys, std.sys.Stdio } fails { GpuError } {
+    let nf = st.n_frames()
+    if nf == 0 { return }
+    let t0 = std.perf.now_ns()
+    let mel = mr.run_pcm(g, m, st.pcm)?
+    let _span = en.run(g, m, mel, 0, mel.n_frames, 0)?
+    // Scale max tokens to window length (~12 tokens/sec + 16 margin) to prevent short-window loops.
+    let scaled = (nf.to_u64() * 12 / 100 + 16).to_u32()
+    let max_toks = if scaled < 24 { 24u32 } else if scaled > SAMPLE_LEN { SAMPLE_LEN } else { scaled }
+    let dec = dc.greedy_live(g, m, 0, max_toks)?
+    let t1 = std.perf.now_ns()
+    decode_ns_total += t1 - t0
+    let ev = st.on_decoded(m.vocab, dec, flush)
+    emit_live_event(m.vocab, ev, mode, mut line_buf, mut had_partial)?
+}
+
+priv fn live(args: [str]) needs { GpuSys, std.sys.Stdio } fails { GpuError } {
+    if args.len() < 2 { fail GpuError { message: USAGE } }
+    let cfg = StreamConfig.default()
+    let mode: str = "tty"
+    let stats = false
+    let i: u64 = 2
+    while i < args.len() {
+        let a = args[i]
+        if a == "--jsonl" || a == "--plain" {
+            if mode != "tty" { fail GpuError { message: "choose at most one of --jsonl and --plain" } }
+            mode = if a == "--jsonl" { "jsonl" } else { "plain" }
+        } else if a == "--stats" {
+            stats = true
+        } else if a == "--step-ms" || a == "--silence-ms" || a == "--max-window-ms" || a == "--vad-rms" {
+            if i + 1 >= args.len() { fail GpuError { message: "$a requires a value" } }
+            i += 1
+            if a == "--step-ms" { cfg.step_ms = parse_u32_opt(a, args[i], 100, 10000)? }
+            else if a == "--silence-ms" { cfg.silence_ms = parse_u32_opt(a, args[i], 0, 10000)? }
+            else if a == "--max-window-ms" { cfg.max_window_ms = parse_u32_opt(a, args[i], 2000, 30000)? }
+            else { cfg.vad_rms = parse_u32_opt(a, args[i], 0, 32768)? }
+        } else {
+            fail GpuError { message: "unknown option '$a'\n$USAGE" }
+        }
+        i += 1
+    }
+    let t0 = std.perf.now_ns()
+    let g = Gpu.open()?
+    let l = Lanes.probe(g)?
+    let m = open_model(g, args[1])?
+    let mr = MelRunner.open(g, l)?
+    let en = Encoder.open(g, m, l, 1)?
+    let dc = Decoder.open(g, m, l, en)?
+    let load_ns = std.perf.now_ns() - t0
+    if stats {
+        std.sys.Stdio.eprintln("live ready (load ${std.text.fmt_f64_fixed(load_ns.to_f64() / 1000000.0, 1)} ms, step ${cfg.step_ms} ms, silence ${cfg.silence_ms} ms, vad ${cfg.vad_rms})")
+    }
+    let st = StreamState.new(cfg)
+    let line_buf: Vec<u8> = []
+    let had_partial = false
+    let decode_ns_total: u64 = 0
+    let step_bytes = (cfg.step_ms.to_u64() / 10) * FRAME_BYTES
+    let in_buf = std.bytes.Bytes.new()
+    while true {
+        in_buf.clear()
+        let n = read_stdin(mut in_buf)?
+        if n == 0 {
+            if st.n_frames() > 0 && st.has_speech {
+                run_live_decode(g, m, mr, en, dc, mut st, true, mode, mut line_buf, mut had_partial, mut decode_ns_total)?
+            } else if line_buf.len() > 0 {
+                let empty_u32: Vec<u32> = []
+                let ev = StreamEvent { confirmed: empty_u32, partial: [], is_final: true, start_frame: st.base_frame, end_frame: st.base_frame + st.n_frames() }
+                emit_live_event(m.vocab, ev, mode, mut line_buf, mut had_partial)?
+            }
+            break
+        }
+        let view = in_buf.view_of()
+        let off: u64 = 0
+        while off < view.len() {
+            let take = if view.len() - off < step_bytes { view.len() - off } else { step_bytes }
+            st.push_pcm(view[off..(off + take)])
+            off += take
+            if st.should_decode() {
+                run_live_decode(g, m, mr, en, dc, mut st, false, mode, mut line_buf, mut had_partial, mut decode_ns_total)?
+            }
+        }
+    }
+    if stats {
+        let total_ms = decode_ns_total.to_f64() / 1000000.0
+        let avg_ms = if st.decode_count > 0 { total_ms / st.decode_count.to_f64() } else { 0.0 }
+        std.sys.Stdio.eprintln("live done: ${st.decode_count} decodes, total gpu ${std.text.fmt_f64_fixed(total_ms, 1)} ms, avg ${std.text.fmt_f64_fixed(avg_ms, 1)} ms/step")
+    }
+}
+
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     let args = std.os.args()
     let command = if args.len() > 0 { args[0].clone() } else { "help" }
@@ -100,6 +310,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
                     info(args[1])?
                 }
                 "transcribe" => transcribe(args)?
+                "live" => live(args)?
                 _ => fail GpuError { message: USAGE }
             }
             0u8

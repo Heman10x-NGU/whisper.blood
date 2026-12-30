@@ -1,0 +1,173 @@
+namespace wb
+
+priv fn make_test_vocab(words: [str]) -> Vocab {
+    let bytes: Vec<u8> = []
+    let starts: Vec<u64> = [0u64]
+    for w in words {
+        for b in std.bytes.of_str(w) { bytes.push(b) }
+        starts.push(bytes.len())
+    }
+    Vocab { bytes: bytes, starts: starts }
+}
+
+priv fn make_pcm_frames(n_frames: u32, amp: i64) -> Vec<u8> {
+    let u = if amp < 0 { (amp + 65536).to_u64() } else { amp.to_u64() }
+    let lo = (u & 255).to_u8()
+    let hi = ((u >> 8) & 255).to_u8()
+    let out: Vec<u8> = []
+    let n_samples = n_frames.to_u64() * 160
+    for _i in 0u64..n_samples {
+        out.push(lo)
+        out.push(hi)
+    }
+    out
+}
+
+priv fn u32s_eq(a: [u32], b: [u32]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0u64..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+test "stream push_pcm handles silence pre-roll, speech VAD, and odd-byte splits" {
+    let cfg = StreamConfig.default()
+    let st = StreamState.new(cfg)
+    // 100 silent frames (1.0 s) -> trimmed to 40-frame pre-roll, no speech detected.
+    let sil = make_pcm_frames(100, 10)
+    st.push_pcm(sil)
+    assert !st.has_speech
+    assert st.n_frames() == 40
+    assert st.base_frame == 60
+    assert !st.should_decode()
+
+    // Push 20 frames of speech (amp 1000 > vad_rms 250) split on an odd byte boundary.
+    let speech = make_pcm_frames(20, 1000)
+    st.push_pcm(speech[0..17])
+    st.push_pcm(speech[17..speech.len()])
+    assert st.has_speech
+    assert st.n_frames() == 60
+    assert st.trailing_silent_frames == 0
+    assert st.should_decode()
+}
+
+test "stream LocalAgreement-2 commits only stable word boundaries and finalizes on silence" {
+    // Token IDs: 0=" Hello", 1=" wor", 2="ld", 3=" how", 4=" are", 5=" you"
+    let v = make_test_vocab([" Hello", " wor", "ld", " how", " are", " you"])
+    let cfg = StreamConfig.default()
+    let st = StreamState.new(cfg)
+    st.push_pcm(make_pcm_frames(60, 1200))
+
+    // Pass 1: " Hello wor" -> nothing confirmed yet, all partial.
+    let dec1 = Decoded { tokens: [TS_BEGIN, 0, 1, TS_BEGIN + 30], avg_logprob: -0.2, no_speech: 0.05, hit_limit: false }
+    let ev1 = st.on_decoded(v, dec1, false)
+    assert !ev1.is_final
+    assert ev1.confirmed.len() == 0
+    assert u32s_eq(ev1.partial, [0, 1])
+
+    // Pass 2: " Hello world how" -> LCP is [0, 1], but token 1 (" wor") is followed by "ld" (no space),
+    // so safe_commit_len stops before token 1 -> commits only [0] (" Hello")!
+    st.push_pcm(make_pcm_frames(50, 1200))
+    let dec2 = Decoded { tokens: [TS_BEGIN, 0, 1, 2, 3, TS_BEGIN + 55], avg_logprob: -0.2, no_speech: 0.05, hit_limit: false }
+    let ev2 = st.on_decoded(v, dec2, false)
+    assert !ev2.is_final
+    assert u32s_eq(ev2.confirmed, [0])
+    assert u32s_eq(ev2.partial, [1, 2, 3])
+
+    // Pass 3: " Hello world how are" -> LCP is [0, 1, 2, 3], next token 4 (" are") starts with space,
+    // so [1, 2, 3] (" world how") is now confirmed!
+    st.push_pcm(make_pcm_frames(50, 1200))
+    let dec3 = Decoded { tokens: [TS_BEGIN, 0, 1, 2, 3, 4, TS_BEGIN + 80], avg_logprob: -0.2, no_speech: 0.05, hit_limit: false }
+    let ev3 = st.on_decoded(v, dec3, false)
+    assert !ev3.is_final
+    assert u32s_eq(ev3.confirmed, [1, 2, 3])
+    assert u32s_eq(ev3.partial, [4])
+
+    // Pass 4: 80 frames (800 ms) of trailing silence -> endpointed! Finalizes [4, 5] and clears window.
+    st.push_pcm(make_pcm_frames(80, 0))
+    let dec4 = Decoded { tokens: [TS_BEGIN, 0, 1, 2, 3, 4, 5, TS_BEGIN + 100], avg_logprob: -0.2, no_speech: 0.05, hit_limit: false }
+    let ev4 = st.on_decoded(v, dec4, false)
+    assert ev4.is_final
+    assert u32s_eq(ev4.confirmed, [4, 5])
+    assert ev4.partial.len() == 0
+    assert st.n_frames() == 0
+    assert st.base_frame == 240
+}
+
+test "stream skips no-speech hallucinations and flushes cleanly on EOF" {
+    let v = make_test_vocab([" Thank", " you"])
+    let cfg = StreamConfig.default()
+    let st = StreamState.new(cfg)
+    st.push_pcm(make_pcm_frames(60, 1000))
+
+    // Low-confidence no-speech window -> emits no tokens.
+    let hall = Decoded { tokens: [TS_BEGIN, 0, 1, TS_BEGIN + 30], avg_logprob: -1.5, no_speech: 0.8, hit_limit: false }
+    let ev_h = st.on_decoded(v, hall, false)
+    assert !ev_h.is_final
+    assert ev_h.confirmed.len() == 0
+    assert ev_h.partial.len() == 0
+
+    // Real speech flushed at EOF -> emits all tokens as final.
+    let real = Decoded { tokens: [TS_BEGIN, 0, 1, TS_BEGIN + 30], avg_logprob: -0.2, no_speech: 0.05, hit_limit: false }
+    let ev_f = st.on_decoded(v, real, true)
+    assert ev_f.is_final
+    assert u32s_eq(ev_f.confirmed, [0, 1])
+    assert st.n_frames() == 0
+}
+
+test "stream quietest_cut_frame and completed_segment_end" {
+    let e: Vec<u64> = Vec.filled(200, 5000u64)
+    for k in 140u64..160 { e[k] = 0 }
+    let cut = quietest_cut_frame(e)
+    assert cut == 150
+    let seg = completed_segment_end([TS_BEGIN, 1, TS_BEGIN + 60, TS_BEGIN + 60, 2, TS_BEGIN + 100])
+    assert seg == 120
+}
+
+test "stream align_committed prevents duplicate words after retroactive insertion" {
+    // Already committed: [" ask", " what", " your", " country", " can"] -> [0, 1, 2, 3, 4]
+    // Whisper later revises to: [" ask", " not", " what", " your", " country", " can", " do"] -> [0, 9, 1, 2, 3, 4, 5]
+    let committed: Vec<u32> = [0, 1, 2, 3, 4]
+    let revised: Vec<u32> = [0, 9, 1, 2, 3, 4, 5]
+    // Should align right after token 4 (index 6), leaving only [5] (" do") as unemitted!
+    assert align_committed(committed, revised) == 6
+}
+
+test "stream repetition loop detection and stripping" {
+    // Short 1-token 3x loop: "Okay. Okay. Okay."
+    assert has_repetition_loop([10, 10, 10])
+    assert strip_repetition_loop([10, 10, 10, 10]).len() == 0
+    // 4-token 3x loop: "a little bit of a little bit of a little bit of"
+    let loop4: Vec<u32> = [1, 2, 3, 4, 1, 2, 3, 4, 1, 2, 3, 4]
+    assert has_repetition_loop(loop4)
+    // Long 6-token sentence 2x loop
+    let loop6: Vec<u32> = [10, 11, 12, 13, 14, 15, 10, 11, 12, 13, 14, 15]
+    assert has_repetition_loop(loop6)
+    // Normal non-repeating sentence
+    assert !has_repetition_loop([1, 2, 3, 4, 5, 6, 7, 8])
+}
+
+test "stream auto-slides on completed Whisper segment boundary" {
+    let v = make_test_vocab([" First", " sentence.", " Second", " part"])
+    let cfg = StreamConfig.default()
+    let st = StreamState.new(cfg)
+    st.push_pcm(make_pcm_frames(300, 1200))
+    // Pass 1: 2 segments, boundary at frame 140 (TS_BEGIN + 70)
+    let toks: Vec<u32> = [TS_BEGIN, 0, 1, TS_BEGIN + 70, TS_BEGIN + 70, 2, 3, TS_BEGIN + 140]
+    let dec = Decoded { tokens: toks.clone(), avg_logprob: -0.2, no_speech: 0.05, hit_limit: false }
+    let ev1 = st.on_decoded(v, dec, false)
+    assert !ev1.is_final
+    // Pass 2: same segments -> first segment [0, 1] is agreed and finalized, window slides by 140 frames!
+    let dec2 = Decoded { tokens: toks, avg_logprob: -0.2, no_speech: 0.05, hit_limit: false }
+    let ev2 = st.on_decoded(v, dec2, false)
+    assert ev2.is_final
+    assert u32s_eq(ev2.confirmed, [0, 1])
+    assert st.base_frame == 140
+    assert st.n_frames() == 160
+}
+
+test "stream boundary_overlap deduplicates repeated words across window slides" {
+    assert boundary_overlap([1, 2, 3, 4], [3, 4, 5, 6]) == 2
+    assert boundary_overlap([1, 2, 3], [4, 5, 6]) == 0
+}

@@ -1,0 +1,507 @@
+/// Realtime streaming transcription state machine:
+/// sliding 16 kHz s16le PCM window, CPU energy VAD, and LocalAgreement-2 stabilization.
+namespace wb
+
+/// 16 kHz mono, 160 samples = 10 ms frame = 320 bytes.
+pub const STREAM_SAMPLE_RATE: u32 = 16000
+pub const FRAME_SAMPLES: u32 = 160
+pub const FRAME_BYTES: u64 = 320
+
+/// Configuration for `whisper_blood live`.
+@derive(Copy)
+pub struct StreamConfig {
+    /// Decode cadence in milliseconds (e.g. 500 ms).
+    pub step_ms: u32
+    /// Minimum buffered audio in milliseconds before first decode.
+    pub min_audio_ms: u32
+    /// Maximum rolling window length in milliseconds (<= 30000).
+    pub max_window_ms: u32
+    /// Trailing silence in milliseconds after speech to finalize the utterance.
+    pub silence_ms: u32
+    /// RMS amplitude threshold in i16 units (0..32768; 0 disables VAD gating).
+    pub vad_rms: u32
+}
+
+pub fn StreamConfig.default() -> StreamConfig {
+    StreamConfig {
+        step_ms: 500,
+        min_audio_ms: 500,
+        max_window_ms: 24000,
+        silence_ms: 800,
+        vad_rms: 250,
+    }
+}
+
+/// Output emitted after one streaming decode step.
+pub struct StreamEvent {
+    /// Newly stabilized text tokens (confirmed via LocalAgreement-2, endpointing, or flush).
+    pub confirmed: Vec<u32>
+    /// Current unconfirmed live hypothesis tokens after `confirmed`.
+    pub partial: Vec<u32>
+    /// True when an utterance/segment boundary was finalized (emit newline / final record).
+    pub is_final: bool
+    /// Stream timestamp (10 ms frames) of the start of the active window.
+    pub start_frame: u32
+    /// Stream timestamp (10 ms frames) of the end of the active window.
+    pub end_frame: u32
+}
+
+/// Pure state of a live transcription stream (no GPU handles, directly unit-testable).
+pub struct StreamState {
+    pub cfg: StreamConfig
+    /// Buffered 16-bit LE PCM bytes for the active window (always a multiple of 2 after framing).
+    pub pcm: Vec<u8>
+    /// Trailing odd byte if an unaligned read split a 16-bit sample.
+    priv carry_valid: bool
+    priv carry_byte: u8
+    /// Per-10ms-frame mean-square energy (sum of s^2 / 160) aligned with `pcm`.
+    pub frame_energy: Vec<u64>
+    /// Total 10 ms frames dropped from the front of the stream so far.
+    pub base_frame: u32
+    /// Bytes appended since the last decode trigger.
+    pub pending_bytes: u64
+    /// Whether speech above `vad_rms` has been seen in the current active window.
+    pub has_speech: bool
+    /// Consecutive trailing silent 10 ms frames at the end of `pcm`.
+    pub trailing_silent_frames: u32
+    /// Text tokens from the previous decode pass (for LocalAgreement-2).
+    pub prev_tokens: Vec<u32>
+    /// Exact text tokens already emitted as `confirmed` for the current active window.
+    pub committed_tokens: Vec<u32>
+    /// Last few tokens emitted before the most recent window slide (to deduplicate overlaps).
+    pub prev_tail: Vec<u32>
+    /// Cumulative stats.
+    pub decode_count: u64
+}
+
+pub fn StreamState.new(cfg: StreamConfig) -> StreamState {
+    StreamState {
+        cfg: cfg,
+        pcm: [],
+        carry_valid: false,
+        carry_byte: 0,
+        frame_energy: [],
+        base_frame: 0,
+        pending_bytes: 0,
+        has_speech: false,
+        trailing_silent_frames: 0,
+        prev_tokens: [],
+        committed_tokens: [],
+        prev_tail: [],
+        decode_count: 0,
+    }
+}
+
+/// Reads a signed 16-bit little-endian sample at byte offset `at`.
+priv fn i16_le(b: [u8], at: u64) -> i64 {
+    let u = b[at].to_u64() | (b[at + 1].to_u64() << 8)
+    if u >= 32768 { u.to_i64() - 65536 } else { u.to_i64() }
+}
+
+/// Mean square energy of one 10 ms (160-sample) PCM frame starting at byte `off`.
+pub fn frame_mean_sq(pcm: [u8], off: u64) -> u64 {
+    let sum: u64 = 0
+    for i in 0u64..160 {
+        let s = i16_le(pcm, off + i * 2)
+        sum += (s * s).to_u64()
+    }
+    sum / 160
+}
+
+/// Appends raw 16 kHz s16le PCM bytes to the active buffer and updates CPU energy VAD state.
+pub fn StreamState.push_pcm(mut st: StreamState, bytes: [u8]) {
+    if bytes.len() == 0 { return }
+    let start_idx: u64 = 0
+    if st.carry_valid {
+        st.pcm.push(st.carry_byte)
+        st.pcm.push(bytes[0])
+        st.carry_valid = false
+        st.pending_bytes += 2
+        start_idx = 1
+    }
+    let rem = bytes.len() - start_idx
+    let even = rem - (rem % 2)
+    for i in start_idx..(start_idx + even) {
+        st.pcm.push(bytes[i])
+    }
+    st.pending_bytes += even
+    if rem % 2 == 1 {
+        st.carry_byte = bytes[bytes.len() - 1]
+        st.carry_valid = true
+    }
+    let thresh: u64 = st.cfg.vad_rms.to_u64() * st.cfg.vad_rms.to_u64()
+    let total_frames = st.pcm.len() / FRAME_BYTES
+    while st.frame_energy.len() < total_frames {
+        let f_idx = st.frame_energy.len()
+        let e = frame_mean_sq(st.pcm, f_idx * FRAME_BYTES)
+        st.frame_energy.push(e)
+        if thresh == 0 || e >= thresh {
+            st.has_speech = true
+            st.trailing_silent_frames = 0
+        } else {
+            st.trailing_silent_frames += 1
+        }
+    }
+    // If no speech has been detected yet, keep only a short pre-roll (400 ms = 40 frames)
+    // so silence never fills the window or triggers unnecessary decodes.
+    if !st.has_speech && st.frame_energy.len() > 40 {
+        let drop_frames = st.frame_energy.len() - 40
+        st.drop_front_frames(drop_frames.to_u32())
+    }
+}
+
+/// Current buffered duration in 10 ms frames.
+pub fn StreamState.n_frames(st: StreamState) -> u32 { (st.pcm.len() / FRAME_BYTES).to_u32() }
+
+/// Returns true when enough new audio has arrived to run a realtime decode step.
+pub fn StreamState.should_decode(st: StreamState) -> bool {
+    let min_frames = st.cfg.min_audio_ms / 10
+    let step_bytes = (st.cfg.step_ms.to_u64() / 10) * FRAME_BYTES
+    let max_frames = st.cfg.max_window_ms / 10
+    if st.n_frames() < min_frames { return false }
+    if !st.has_speech { return false }
+    st.pending_bytes >= step_bytes || st.n_frames() >= max_frames
+}
+
+/// Drops `n` 10 ms frames from the front of the active buffer and advances `base_frame`.
+pub fn StreamState.drop_front_frames(mut st: StreamState, n: u32) {
+    let avail = st.n_frames()
+    let drop = if n > avail { avail } else { n }
+    if drop == 0 { return }
+    let drop_bytes = drop.to_u64() * FRAME_BYTES
+    st.pcm = st.pcm.slice(drop_bytes, st.pcm.len())
+    let drop_f = drop.to_u64()
+    if drop_f >= st.frame_energy.len() {
+        st.frame_energy = []
+    } else {
+        st.frame_energy = st.frame_energy.slice(drop_f, st.frame_energy.len())
+    }
+    st.base_frame += drop
+    let thresh: u64 = st.cfg.vad_rms.to_u64() * st.cfg.vad_rms.to_u64()
+    let speech = false
+    let silent: u32 = 0
+    for e in st.frame_energy {
+        if thresh == 0 || e >= thresh {
+            speech = true
+            silent = 0
+        } else {
+            silent += 1
+        }
+    }
+    st.has_speech = speech
+    st.trailing_silent_frames = silent
+}
+
+/// Extracts only non-special text tokens (`< EOT`) from a Whisper token stream.
+pub fn extract_text_tokens(tokens: [u32]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for t in tokens {
+        if t < EOT { out.push(t) }
+    }
+    out
+}
+
+/// Longest common prefix length of two token slices.
+pub fn common_prefix_len(a: [u32], b: [u32]) -> u64 {
+    let lim = if a.len() < b.len() { a.len() } else { b.len() }
+    let i: u64 = 0
+    while i < lim && a[i] == b[i] { i += 1 }
+    i
+}
+
+/// Finds the largest prefix length `<= lcp` that ends cleanly on a word boundary (or at `lcp`
+/// when no word boundary exists yet). Keeps tokens safe from splitting mid-word/mid-UTF8.
+pub fn safe_commit_len(v: Vocab, tokens: [u32], lcp: u64, min_keep: u64) -> u64 {
+    if lcp <= min_keep { return min_keep }
+    // If the next token after `lcp` starts with ASCII space (0x20), `lcp` is already a word boundary.
+    if lcp < tokens.len() {
+        let next_bytes: Vec<u8> = []
+        v.push_token(tokens[lcp], mut next_bytes)
+        if next_bytes.len() > 0 && next_bytes[0] == 32u8 { return lcp }
+    }
+    // Walk backward from `lcp` to find a token starting with space (word start).
+    let k = lcp
+    while k > min_keep {
+        let tb: Vec<u8> = []
+        v.push_token(tokens[k - 1], mut tb)
+        if tb.len() > 0 && tb[0] == 32u8 { return k - 1 }
+        k -= 1
+    }
+    min_keep
+}
+
+/// Finds the quietest 200 ms frame index in the second half of `energy`, for forced window cuts.
+pub fn quietest_cut_frame(energy: [u64]) -> u32 {
+    let n = energy.len()
+    if n <= 40 { return n.to_u32() }
+    let lo = n / 2
+    let hi = if n > 10 { n - 10 } else { n }
+    let best_sum: u64 = 0
+    let best_at = hi
+    for j in lo..hi {
+        let a = if j < 10 { 0u64 } else { j - 10 }
+        let b = if j + 10 > n { n } else { j + 10 }
+        let s: u64 = 0
+        for k in a..b { s += energy[k] }
+        if j == lo || s < best_sum {
+            best_sum = s
+            best_at = j
+        }
+    }
+    best_at.to_u32()
+}
+
+/// Returns the end frame (relative to window start) of the first completed timestamp pair if the
+/// decoded output contains at least 2 segments, or 0 if there is only a single ongoing segment.
+pub fn completed_segment_end(tokens: [u32]) -> u32 {
+    let n = tokens.len()
+    if n < 3 { return 0 }
+    // Look for a timestamp pair `[ts_end, ts_next_start]` (two consecutive tokens >= TS_BEGIN).
+    let last_pair_end: u32 = 0
+    for i in 1u64..n {
+        if tokens[i] >= TS_BEGIN && tokens[i - 1] >= TS_BEGIN {
+            let f = (tokens[i - 1] - TS_BEGIN) * 2
+            if f > 0 { last_pair_end = f }
+        }
+    }
+    last_pair_end
+}
+
+/// Aligns `committed` against `cur` and returns the index in `cur` right after the already-committed
+/// tokens. If Whisper revised an earlier word (shifting indices), aligns by matching the tail of
+/// `committed` inside `cur` so already-emitted words are never duplicated.
+pub fn align_committed(committed: [u32], cur: [u32]) -> u64 {
+    let clen = committed.len()
+    if clen == 0 { return 0 }
+    if common_prefix_len(committed, cur) == clen { return clen }
+    // Try matching the last `m` tokens of `committed` (preferring longer suffixes, down to 1).
+    let max_m = if clen < 6 { clen } else { 6u64 }
+    let m = max_m
+    while m >= 1 {
+        if m <= cur.len() {
+            let search_lo = if clen > m + 6 { clen - m - 6 } else { 0u64 }
+            let search_hi = cur.len() - m
+            let pos = search_hi
+            while true {
+                let ok = for j in 0u64..m {
+                    if cur[pos + j] != committed[clen - m + j] { break false }
+                } else { true }
+                if ok { return pos + m }
+                if pos <= search_lo { break }
+                pos -= 1
+            }
+        }
+        m -= 1
+    }
+    if clen < cur.len() { clen } else { cur.len() }
+}
+
+/// Returns true if the suffix of `tokens` repeats a phrase of length `1..=24`:
+/// - 3 consecutive copies for short phrases (`1..=5` tokens, e.g. "Okay. Okay. Okay." or "a little bit of ...")
+/// - 2 consecutive copies for longer clauses (`6..=24` tokens, e.g. a full repeated sentence).
+pub fn has_repetition_loop(tokens: [u32]) -> bool {
+    let n = tokens.len()
+    // Short phrases: 3 consecutive repeats
+    for p in 1u64..6 {
+        if n < p * 3 { continue }
+        let same = for j in 0u64..(p * 2) {
+            if tokens[n - 1 - j] != tokens[n - 1 - p - j] { break false }
+        } else { true }
+        if same { return true }
+    }
+    // Longer clauses: 2 consecutive repeats
+    for p in 6u64..25 {
+        if n < p * 2 { continue }
+        let same = for j in 0u64..p {
+            if tokens[n - 1 - j] != tokens[n - 1 - p - j] { break false }
+        } else { true }
+        if same { return true }
+    }
+    false
+}
+
+/// Strips a trailing repetition loop from `tokens`, returning the clean prefix (keeping at most
+/// one copy of the repeated phrase, or empty if the loop spans the start of the window).
+pub fn strip_repetition_loop(tokens: [u32]) -> Vec<u32> {
+    let n = tokens.len()
+    let cut = n
+    // Repeatedly strip matching suffix copies until no loop remains.
+    let changed = true
+    while changed && cut > 0 {
+        changed = false
+        for p in 1u64..25 {
+            let need = if p < 6 { p * 3 } else { p * 2 }
+            if cut < need { continue }
+            let span = if p < 6 { p * 2 } else { p }
+            let same = for j in 0u64..span {
+                if tokens[cut - 1 - j] != tokens[cut - 1 - p - j] { break false }
+            } else { true }
+            if same {
+                cut -= p
+                changed = true
+                break
+            }
+        }
+    }
+    let out: Vec<u32> = []
+    if cut == n {
+        for i in 0u64..n { out.push(tokens[i]) }
+        return out
+    }
+    // If the loop consumed almost the entire window (<= 2 non-repeating tokens left), treat as hallucination.
+    if cut <= 2 { return out }
+    for i in 0u64..cut { out.push(tokens[i]) }
+    out
+}
+
+/// Returns `(end_frame, text_count)` of the first completed segment when `tokens` contains a
+/// timestamp pair `[ts_end, ts_next_start]` separating two segments, or `(0, 0)` otherwise.
+pub fn first_completed_segment(tokens: [u32]) -> [u32; 2] {
+    let n = tokens.len()
+    if n < 4 { return [0u32, 0u32] }
+    let text_seen: u32 = 0
+    for i in 0u64..n {
+        if tokens[i] < EOT {
+            text_seen += 1
+        } else if i > 0 && tokens[i] >= TS_BEGIN && tokens[i - 1] >= TS_BEGIN && text_seen > 0 {
+            let f = (tokens[i - 1] - TS_BEGIN) * 2
+            if f >= 50 { return [f, text_seen] }
+        }
+    }
+    [0u32, 0u32]
+}
+
+/// Returns the length of the longest suffix of `tail` that equals a prefix of `cur`.
+pub fn boundary_overlap(tail: [u32], cur: [u32]) -> u64 {
+    let max_m = if tail.len() < cur.len() { tail.len() } else { cur.len() }
+    let lim = if max_m < 8 { max_m } else { 8u64 }
+    let m = lim
+    while m >= 1 {
+        let same = for j in 0u64..m {
+            if tail[tail.len() - m + j] != cur[j] { break false }
+        } else { true }
+        if same { return m }
+        m -= 1
+    }
+    0
+}
+
+priv fn save_tail(mut st: StreamState, tokens: [u32]) {
+    if tokens.len() == 0 { return }
+    let keep = if tokens.len() > 8 { 8u64 } else { tokens.len() }
+    let out: Vec<u32> = []
+    for i in (tokens.len() - keep)..tokens.len() { out.push(tokens[i]) }
+    st.prev_tail = out
+}
+
+/// Processes one decoded window and returns the confirmed/partial event to emit.
+/// `flush` is true at EOF so all remaining tokens are finalized.
+pub fn StreamState.on_decoded(mut st: StreamState, v: Vocab, dec: Decoded, flush: bool) -> StreamEvent {
+    let start_f = st.base_frame
+    let win_frames = st.n_frames()
+    let end_f = start_f + win_frames
+    st.pending_bytes = 0
+    st.decode_count += 1
+
+    // Skip silent / non-speech / hallucination windows.
+    let is_silence = dec.no_speech > 0.65 || (dec.no_speech > 0.5 && dec.avg_logprob < -1.0)
+    let raw_text: Vec<u32> = if is_silence { [] } else { extract_text_tokens(dec.tokens) }
+    let had_loop = dec.hit_limit || has_repetition_loop(raw_text)
+    let clean_text: Vec<u32> = if had_loop { strip_repetition_loop(raw_text) } else { raw_text }
+    // Deduplicate any prefix tokens that overlap the tail of the previously finalized window.
+    let ov = if st.committed_tokens.len() == 0 { boundary_overlap(st.prev_tail, clean_text) } else { 0u64 }
+    let cur_text: Vec<u32> = if ov > 0 { clean_text.slice(ov, clean_text.len()) } else { clean_text }
+
+    let silence_frames = st.cfg.silence_ms / 10
+    let max_frames = st.cfg.max_window_ms / 10
+    let endpointed = st.trailing_silent_frames >= silence_frames && silence_frames > 0
+    let hit_max = win_frames >= max_frames
+    let aligned = align_committed(st.committed_tokens, cur_text)
+
+    // If the decoder got stuck in a repetition loop on noisy/non-speech audio, never emit the loop;
+    // drop the stuck window cleanly and reset.
+    if had_loop && !flush {
+        let had_committed = st.committed_tokens.len() > 0
+        let confirmed: Vec<u32> = if aligned < cur_text.len() && cur_text.len() >= 4 {
+            cur_text.slice(aligned, cur_text.len())
+        } else {
+            []
+        }
+        save_tail(mut st, if confirmed.len() > 0 { confirmed } else { st.committed_tokens })
+        st.drop_front_frames(win_frames)
+        st.prev_tokens = []
+        st.committed_tokens = []
+        let empty_partial: Vec<u32> = []
+        return StreamEvent { confirmed: confirmed, partial: empty_partial, is_final: confirmed.len() > 0 || had_committed, start_frame: start_f, end_frame: end_f }
+    }
+
+    if flush || endpointed || hit_max {
+        // Finalize everything remaining in the current window after the aligned committed prefix.
+        let confirmed: Vec<u32> = if aligned < cur_text.len() {
+            cur_text.slice(aligned, cur_text.len())
+        } else {
+            []
+        }
+        save_tail(mut st, if confirmed.len() > 0 { confirmed } else { st.committed_tokens })
+        if flush || endpointed {
+            st.drop_front_frames(win_frames)
+        } else {
+            // Forced slide on long uninterrupted speech: cut at quietest pause or completed segment.
+            let seg_end = completed_segment_end(dec.tokens)
+            let cut = if seg_end > 0 && seg_end <= win_frames { seg_end } else { quietest_cut_frame(st.frame_energy) }
+            st.drop_front_frames(if cut == 0 { win_frames } else { cut })
+        }
+        st.prev_tokens = []
+        st.committed_tokens = []
+        let empty_partial: Vec<u32> = []
+        return StreamEvent { confirmed: confirmed, partial: empty_partial, is_final: true, start_frame: start_f, end_frame: end_f }
+    }
+
+    // Ongoing speech: LocalAgreement-2 stabilization with a 1-token trailing safety margin.
+    let lcp = common_prefix_len(st.prev_tokens, cur_text)
+
+    // Auto-slide on a completed Whisper segment boundary once the first segment is agreed upon.
+    // This keeps the window short and clean even on continuous noisy video audio without silence.
+    let seg = first_completed_segment(dec.tokens)
+    let seg_end = seg[0]
+    let seg_toks = if seg[1].to_u64() > ov { seg[1].to_u64() - ov } else { 0u64 }
+    if seg_end > 0 && seg_end < win_frames && seg_toks > 0 && lcp >= seg_toks {
+        let confirmed: Vec<u32> = if aligned < seg_toks {
+            cur_text.slice(aligned, seg_toks)
+        } else {
+            []
+        }
+        save_tail(mut st, if confirmed.len() > 0 { confirmed } else { st.committed_tokens })
+        st.drop_front_frames(seg_end)
+        st.prev_tokens = if seg_toks < cur_text.len() { cur_text.slice(seg_toks, cur_text.len()) } else { [] }
+        st.committed_tokens = []
+        let empty_partial: Vec<u32> = []
+        return StreamEvent { confirmed: confirmed, partial: empty_partial, is_final: true, start_frame: start_f, end_frame: start_f + seg_end }
+    }
+
+    let guarded_lcp = if lcp > 0 && lcp == cur_text.len() { lcp - 1 } else { lcp }
+    let stable = safe_commit_len(v, cur_text, guarded_lcp, aligned)
+    let confirmed: Vec<u32> = []
+    if stable > aligned {
+        confirmed = cur_text.slice(aligned, stable)
+        for t in confirmed { st.committed_tokens.push(t) }
+    }
+    let partial_from = if stable > aligned { stable } else { aligned }
+    let partial: Vec<u32> = if partial_from < cur_text.len() {
+        cur_text.slice(partial_from, cur_text.len())
+    } else {
+        []
+    }
+    st.prev_tokens = cur_text
+    StreamEvent { confirmed: confirmed, partial: partial, is_final: false, start_frame: start_f, end_frame: end_f }
+}
+
+/// Decodes `tokens` to UTF-8 bytes using `Vocab`, preserving leading space unless `trim_leading`.
+pub fn tokens_to_bytes(v: Vocab, tokens: [u32], trim_leading: bool) -> Vec<u8> {
+    let raw: Vec<u8> = []
+    for t in tokens { v.push_token(t, mut raw) }
+    if !trim_leading { return raw }
+    let a: u64 = 0
+    while a < raw.len() && raw[a] == 32u8 { a += 1 }
+    raw.slice(a, raw.len())
+}

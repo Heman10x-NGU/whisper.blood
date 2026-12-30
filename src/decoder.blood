@@ -250,3 +250,38 @@ pub fn Decoder.greedy(dc: Decoder, g: Gpu, m: Model, slots: [u32], mut step_ns: 
     }
     out
 }
+
+/// Live single-slot greedy decoding with duration-scaled token cap and early exit on repetition loops.
+pub fn Decoder.greedy_live(dc: Decoder, g: Gpu, m: Model, slot: u32, max_tokens: u32) -> Decoded needs { GpuSys } fails { GpuError } {
+    let cap = if max_tokens < 1 { 1u32 } else if max_tokens > SAMPLE_LEN { SAMPLE_LEN } else { max_tokens }
+    let toks: Vec<u32> = []
+    let text_toks: Vec<u32> = []
+    let sum: f64 = 0.0
+    let ns: f32 = 0.0
+    let hit_loop = false
+    let step: u32 = 0
+    while step < cap {
+        let last = if toks.len() == 0 { SOT } else { toks[toks.len() - 1] }
+        let picks = dc.step(g, m, [Row { slot: slot, token: last, pos: step, ranges: next_ranges(toks) }], step == 0)?
+        let p = picks[0]
+        if step == 0 { ns = p.no_speech }
+        sum = sum + p.logprob.to_f64()
+        if p.token == EOT { break }
+        toks.push(p.token)
+        if p.token < EOT {
+            text_toks.push(p.token)
+            if has_repetition_loop(text_toks) {
+                hit_loop = true
+                break
+            }
+        }
+        step += 1
+    }
+    let k = toks.len()
+    Decoded {
+        tokens: toks,
+        avg_logprob: avg_logprob(sum, k),
+        no_speech: ns,
+        hit_limit: hit_loop || k == cap.to_u64(),
+    }
+}

@@ -72,6 +72,13 @@ ffmpeg -i talk.mp3 -ar 16000 -ac 1 -c:a pcm_s16le talk.wav
 ./whisper_blood transcribe models/ggml-base.en.bin talk.wav --srt     # or --json, --stats, --lanes N
 ```
 
+For real-time live transcription from a microphone or loopback device (16 kHz mono `s16le` raw PCM via `stdin`):
+
+```sh
+ffmpeg -f avfoundation -i ":0" -ar 16000 -ac 1 -f s16le - 2>/dev/null \
+  | ./whisper_blood live models/ggml-base.en.bin                      # or --plain, --jsonl, --step-ms 500, --stats
+```
+
 ---
 
 ## Why it is faster
@@ -168,7 +175,7 @@ bash tests/py.sh bench/run_bench.py --quick
 
 ## Current limits
 
-v1 supports English-only `base.en` and `small.en` (FP16 weights, greedy decoding, 16 kHz mono WAV, 1 to 8 lanes, Apple Silicon Metal). No multilingual models, quantized weights, beam search, word timestamps, live mic streaming, or HTTP server yet. See [docs/NOTES.md](docs/NOTES.md) for M4 Metal profiling numbers and numerical precision notes.
+v1 supports English-only `base.en` and `small.en` (FP16 weights, greedy decoding, 16 kHz mono WAV and live `stdin` PCM streaming, 1 to 8 lanes, Apple Silicon Metal). No multilingual models, quantized weights, beam search, word timestamps, native mic capture, or HTTP server yet. See [docs/NOTES.md](docs/NOTES.md) for M4 Metal profiling numbers and numerical precision notes.
 
 ## Contributing
 
