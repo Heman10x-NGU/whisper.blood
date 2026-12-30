@@ -4,13 +4,13 @@
 
 **Offline Whisper speech-to-text written from scratch in [Blood `0.0.22`](https://github.com/anomalyco/blood/releases/tag/v0.0.22) and Apple Metal**
 
-Unmodified `whisper.cpp` weights · **403 KB** binary · **8-lane** batched decoding · **24 min of speech in 6.4 s** on a fanless M4 Air (**223× real-time**) · Zero `.Net` capability
+Unmodified `whisper.cpp` weights · **453 KB** binary · **8-lane** batched decoding · **24 min of speech in 6.4 s** on a fanless M4 Air (**223× real-time**), or 3.3 s with [`--trim`](#v2-chunks-trim-and-serve) · Zero `.Net` capability
 
 <p>
   <a href="https://github.com/Heman10x-NGU/whisper.blood/stargazers"><img src="https://img.shields.io/github/stars/Heman10x-NGU/whisper.blood?style=flat-square&color=E81728" alt="GitHub stars"></a>
   <img src="https://img.shields.io/badge/Blood-0.0.22-E81728?style=flat-square" alt="Blood 0.0.22">
   <img src="https://img.shields.io/badge/Apple_Silicon-Metal-111111?style=flat-square" alt="Apple Silicon Metal">
-  <img src="https://img.shields.io/badge/binary-403_KB-E81728?style=flat-square" alt="403 KB binary">
+  <img src="https://img.shields.io/badge/binary-453_KB-E81728?style=flat-square" alt="453 KB binary">
   <img src="https://img.shields.io/badge/speed-223x_realtime-E81728?style=flat-square" alt="223x real-time">
   <img src="https://img.shields.io/badge/network-zero_.Net_cap-111111?style=flat-square" alt="Zero network capability">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="MIT License"></a>
@@ -38,7 +38,7 @@ Unmodified `whisper.cpp` weights · **403 KB** binary · **8-lane** batched deco
 
 ---
 
-`whisper.blood` is an English speech-to-text engine for Apple Silicon written in [Blood `0.0.22`](https://github.com/anomalyco/blood/releases/tag/v0.0.22) and custom Metal shaders (2,631 lines of Blood + Metal, plus a 236-line Objective-C Metal bridge; zero C++, zero Python, zero PyTorch). It loads the unmodified `ggml-base.en.bin` and `ggml-small.en.bin` weight files from `whisper.cpp`, compiles to a **403 KB** binary (`402,938` bytes, weights separate), and has zero network access enforced by the compiler.
+`whisper.blood` is an English speech-to-text engine for Apple Silicon written in [Blood `0.0.22`](https://github.com/anomalyco/blood/releases/tag/v0.0.22) and custom Metal shaders (3,096 lines of Blood + Metal, plus a 251-line Objective-C Metal bridge; zero C++, zero Python, zero PyTorch). It loads the unmodified `ggml-base.en.bin` and `ggml-small.en.bin` weight files from `whisper.cpp`, compiles to a **453 KB** binary (`452,954` bytes, weights separate), and has zero network access enforced by the compiler.
 
 ## Quick start
 
@@ -70,6 +70,39 @@ Input must be 16 kHz mono 16-bit PCM WAV. Convert any audio or video file with `
 ```sh
 ffmpeg -i talk.mp3 -ar 16000 -ac 1 -c:a pcm_s16le talk.wav
 ./whisper_blood transcribe models/ggml-base.en.bin talk.wav --srt     # or --json, --stats, --lanes N
+```
+
+---
+
+## v2: chunks, trim, and serve
+
+The default mode is unchanged. Two new modes cut the recording at silences into independent chunks, decode them without timestamp tokens, and run up to 32 at once. `--srt` and `--json` then give one segment per chunk.
+
+- `--chunks` works with the stock weights. Chunks are 20 to 30 s.
+- `--trim` also shortens the encoder context to fit each 12 to 20 s chunk. **It requires FUTO's ACFT fine-tuned weights**, which are trained for short contexts. Do not use it with the stock weights.
+- `serve MODEL [--trim]` keeps the model loaded. It prints `ready`, then reads one WAV path per line on stdin and answers each with `ok<TAB>text` or `err<TAB>message`. Without `--trim` it is safe for the stock weights.
+
+| Whole-process time, median (M4 MacBook Air) | 3 full files (23.9 min) | `jfk.wav` (11 s) | Peak RAM (full files) | WER (5 full files) |
+|---|---:|---:|---:|---:|
+| `base.en`, default | 5.83 s | 0.170 s | 319 MB | 3.41% |
+| `base.en`, `--chunks` | 4.26 s | 0.167 s | 328 MB | 3.08% |
+| `base.en` ACFT, `--trim` | **3.31 s** | **0.133 s** | 332 MB | 3.24% |
+| `small.en` ACFT, `--trim` | 12.59 s | 0.272 s | 1,007 MB | **2.23%** |
+
+| `serve --trim` on `jfk.wav`, 40 requests back to back | Median | p95 | Resident memory, first to last |
+|---|---:|---:|---:|
+| `base.en` ACFT | 59 ms | 60 ms | 307 to 307 MB |
+| `small.en` ACFT | 173 ms | 174 ms | 958 to 958 MB |
+
+Medians of 3 runs (full files) and 5 runs (`jfk.wav`) on an idle, cool machine. WER uses the same 6,825 words as below. These runs did not include `whisper.cpp`; the comparison tables further down were measured with v1. On a hot fanless Air, expect slower times.
+
+To get the ACFT weights (`numpy` required; for the larger model, replace every `base.en` with `small.en`):
+
+```sh
+curl -fL -o models/acft-base.en.safetensors \
+  https://huggingface.co/futo-org/acft-whisper-base.en/resolve/main/model.safetensors
+python3 tests/acft2ggml.py models/ggml-base.en.bin models/acft-base.en.safetensors models/ggml-base.en-acft.bin
+./whisper_blood transcribe models/ggml-base.en-acft.bin talk.wav --trim
 ```
 
 ---
@@ -119,9 +152,9 @@ Measured on an **Apple M4 MacBook Air** (16 GB, fanless, macOS 27.2.1 / 27.3.1, 
 | Metric (`base.en`, `jfk.wav`) | `whisper.blood` | `whisper.cpp` greedy | `whisper.cpp -p 4` | `whisper.cpp` default | OpenAI CPU FP32 | OpenAI GPU FP16 |
 |---|---:|---:|---:|---:|---:|---:|
 | Warm launch (median of 10) | **0.225 s** | 0.303 s | 0.451 s | 0.326 s | 1.467 s | 1.726 s |
-| Binary / runtime footprint | **403 KB** | 8.72 MB | 8.72 MB | 8.72 MB | 796 MB | 796 MB |
+| Binary / runtime footprint | **453 KB** | 8.72 MB | 8.72 MB | 8.72 MB | 796 MB | 796 MB |
 
-First launch of a fresh `whisper_blood` copy: `0.48 s`. Exact sizes: `402,938` bytes (`whisper_blood`), `8,719,784` bytes (`whisper-cli` + non-system dylibs), `795,988,604` bytes (OpenAI Whisper Python env).
+First launch of a fresh `whisper_blood` copy: `0.48 s`. Exact sizes: `452,954` bytes (`whisper_blood`), `8,719,784` bytes (`whisper-cli` + non-system dylibs), `795,988,604` bytes (OpenAI Whisper Python env).
 
 <details>
 <summary><b>Benchmark notes (ranges, small.en load bursts, ANEForge)</b></summary>
@@ -143,7 +176,7 @@ First launch of a fresh `whisper_blood` copy: `0.48 s`. Exact sizes: `402,938` b
 
 ## Zero network access
 
-`src/package.blood` only declares `[.Env, .Fs, .Stdio]` (no `.Net` capability), so the Blood compiler rejects network calls in engine code. Because the 236-line Objective-C Metal bridge (`src/metal_bridge.m`) sits outside Blood's capability checker, `bash tests/check_no_net.sh` checks both layers:
+`src/package.blood` only declares `[.Env, .Fs, .Stdio]` (no `.Net` capability), so the Blood compiler rejects network calls in engine code. Because the 251-line Objective-C Metal bridge (`src/metal_bridge.m`) sits outside Blood's capability checker, `bash tests/check_no_net.sh` checks both layers:
 
 1. Calling `std.sys.Net` in `tests/no_net/` fails to compile (and no manifest declares `.Net`).
 2. `src/metal_bridge.m` and `.h` only include Metal, Foundation, and standard C headers.
@@ -161,6 +194,8 @@ blood test src
 bash tests/check_no_net.sh
 bash tests/py.sh tests/check_tokens.py lanes base.en audio/jfk.wav audio/1284.wav audio/1995.wav audio/260.wav
 bash tests/py.sh tests/check_wer.py base.en
+bash tests/py.sh tests/check_chunks.py base.en chunks
+bash tests/py.sh tests/check_chunks.py base.en trim    # needs the ACFT weights
 bash tests/py.sh bench/run_bench.py --quick
 ```
 
@@ -172,7 +207,7 @@ v1 supports English-only `base.en` and `small.en` (FP16 weights, greedy decoding
 
 ## Contributing
 
-PRs are welcome. The whole engine is under 3,000 lines, so it is easy to jump into. See **[CONTRIBUTING.md](CONTRIBUTING.md)** for the PR checklist and open areas.
+PRs are welcome. The whole engine is about 3,300 lines, so it is easy to jump into. See **[CONTRIBUTING.md](CONTRIBUTING.md)** for the PR checklist and open areas.
 
 If `whisper.blood` is useful to you, leave a star on the repo or [sponsor development on GitHub](https://github.com/sponsors/Heman10x-NGU).
 
@@ -181,4 +216,4 @@ More in Blood: [llama.blood](https://github.com/Heman10x-NGU/llama.blood) · [bl
 ## License
 
 MIT. See [LICENSE](LICENSE) and [THIRD_PARTY.md](THIRD_PARTY.md).
-OpenAI Whisper (MIT), `whisper.cpp` (MIT), and LibriSpeech (CC BY 4.0).
+OpenAI Whisper (MIT), `whisper.cpp` (MIT), FUTO ACFT weights (Apache 2.0, optional), and LibriSpeech (CC BY 4.0).

@@ -5,7 +5,7 @@ namespace wb
 priv const LN_EPS: f32 = 0.00001
 
 @derive(Copy)
-pub struct OpsPipes { priv add_ln: Pipe, priv kv_store: Pipe, priv mel_window: Pipe, priv unfold2: Pipe, priv embed: Pipe, priv pick: Pipe }
+pub struct OpsPipes { priv add_ln: Pipe, priv kv_store: Pipe, priv mel_window: Pipe, priv unfold2: Pipe, priv embed: Pipe, priv pick: Pipe, priv embed_slot: Pipe, priv pick_text: Pipe }
 
 pub fn OpsPipes.open(g: Gpu, l: Lanes) -> OpsPipes needs { GpuSys } fails { GpuError } {
     let c = l.consts(false, false)
@@ -16,6 +16,8 @@ pub fn OpsPipes.open(g: Gpu, l: Lanes) -> OpsPipes needs { GpuSys } fails { GpuE
         unfold2: g.pipeline("unfold2", c)?,
         embed: g.pipeline("embed_tok", c)?,
         pick: g.pipeline("pick", c)?,
+        embed_slot: g.pipeline("embed_slot", c)?,
+        pick_text: g.pipeline("pick_text", c)?,
     }
 }
 
@@ -85,5 +87,31 @@ pub fn OpsPipes.enc_pick(p: OpsPipes, e: Enc, logits: At, ranges: At, mask: At, 
     e.buf(2, mask.buf, mask.off)?
     e.buf(3, out.buf, out.off)?
     e.params(4, [n_vocab, n_rows, if want_no_speech { 1u32 } else { 0u32 }, NO_SPEECH])?
+    e.dispatch([n_rows, 1u32, 1u32], [1024u32, 1u32, 1u32])?
+}
+
+/// enc_embed for chained steps: row r reads the token of slot slots[r].
+pub fn OpsPipes.enc_embed_slot(p: OpsPipes, e: Enc, tokens: At, pos: At, slots: At, w: Buf, embed: Mat, positions: u64, a: At, b: At, n_rows: u32) needs { GpuSys } fails { GpuError } {
+    e.pipe(p.embed_slot)?
+    e.buf(0, tokens.buf, tokens.off)?
+    e.buf(1, pos.buf, pos.off)?
+    e.buf(2, w, embed.off)?
+    e.buf(3, w, positions)?
+    e.buf(4, a.buf, a.off)?
+    e.buf(5, b.buf, b.off)?
+    e.params(6, [embed.n_in, n_rows])?
+    e.buf(7, slots.buf, slots.off)?
+    e.dispatch([(embed.n_in + 63) / 64, (n_rows + 3) / 4, 1u32], [64u32, 4u32, 1u32])?
+}
+
+/// The greedy text token per row: tokens[slot] for the next step, log[slot] (16 bytes) for the CPU.
+pub fn OpsPipes.enc_pick_text(p: OpsPipes, e: Enc, logits: At, mask: At, tokens: At, log: At, slots: At, n_vocab: u32, n_rows: u32, first: bool) needs { GpuSys } fails { GpuError } {
+    e.pipe(p.pick_text)?
+    e.buf(0, logits.buf, logits.off)?
+    e.buf(1, mask.buf, mask.off)?
+    e.buf(2, tokens.buf, tokens.off)?
+    e.buf(3, log.buf, log.off)?
+    e.params(4, [n_vocab, n_rows, if first { 1u32 } else { 0u32 }, 0u32])?
+    e.buf(5, slots.buf, slots.off)?
     e.dispatch([n_rows, 1u32, 1u32], [1024u32, 1u32, 1u32])?
 }

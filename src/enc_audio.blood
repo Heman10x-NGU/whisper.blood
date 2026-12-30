@@ -8,6 +8,11 @@ pub fn AudioPipes.open(g: Gpu, l: Lanes) -> AudioPipes needs { GpuSys } fails { 
     AudioPipes { unfold: g.pipeline("pcm_unfold", l.consts(false, false))?, mel_log: g.pipeline("mel_log", l.consts(false, false))? }
 }
 
+pub fn AudioPipes.release(p: AudioPipes) needs { GpuSys } {
+    p.unfold.release()
+    p.mel_log.release()
+}
+
 /// Frames `first` to `first + n` of the PCM at `pcm` into x [n, 416], and their energies into
 /// `energy` (u64 per file frame, indexed from the start of the file).
 pub fn AudioPipes.enc_unfold(p: AudioPipes, e: Enc, pcm: At, x: At, energy: At, first: u32, n: u32, n_samples: u32) needs { GpuSys } fails { GpuError } {

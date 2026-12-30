@@ -1,0 +1,41 @@
+namespace wb
+
+/// `n` frames of energy `v`.
+priv fn flat(n: u64, v: u64) -> Vec<u64> { Vec.filled(n, v) }
+
+test "digital silence gives no chunks" {
+    assert plan_chunks(flat(500, 0), 1200, 2000, true).len() == 0
+    assert plan_chunks(flat(500, 160), 1200, 2000, true).len() == 0
+    let e: Vec<u64> = []
+    assert plan_chunks(e, 1200, 2000, true).len() == 0
+}
+
+test "speech as quiet as RMS 7 is kept" {
+    let c = plan_chunks(flat(1100, 7 * 7 * 160), 1200, 2000, true)
+    assert c.len() == 1
+    assert c[0].first == 0 && c[0].n == 1100 && c[0].ctx == 640
+}
+
+test "the cut lands in the quiet gap, and chunks cover every frame once" {
+    let e = flat(3000, 1000000)
+    for i in 1500u64..1520 { e[i] = 200 }
+    let c = plan_chunks(e, 1200, 2000, true)
+    assert c.len() == 2
+    assert c[0].n == 1510 && c[1].first == 1510 && c[1].n == 1490
+}
+
+test "without trim the encoder context stays at 1500" {
+    let c = plan_chunks(flat(6500, 1000000), 2000, 3000, false)
+    let sum: u64 = 0
+    for k in c {
+        assert k.ctx == 1500 && k.n <= 3000
+        sum += k.n.to_u64()
+    }
+    assert sum == 6500
+}
+
+test "a trimmed context always covers its frames" {
+    for n in 1u64..2001 {
+        for k in plan_chunks(flat(n, 1000000), 1200, 2000, true) { assert 2 * k.ctx >= k.n && k.ctx <= 1500 && k.ctx % 4 == 0 }
+    }
+}

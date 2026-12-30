@@ -37,7 +37,8 @@ uint64_t wb_last_error(uint8_t *buf, size_t len) {
 }
 int32_t wb_device_open(uint64_t *out_dev, uint64_t *out_queue) {
     @autoreleasepool {
-        id<MTLDevice> d = MTLCreateSystemDefaultDevice();
+        // MTLCopyAllDevices returns the same GPU without the window server round trip (about 60 ms).
+        id<MTLDevice> d = MTLCopyAllDevices().firstObject;
         if (!d) return wb_fail("no Metal device");
         id<MTLCommandQueue> q = [d newCommandQueue];
         if (!q) return wb_fail("no command queue");
@@ -86,24 +87,38 @@ int32_t wb_buffer_new(uint64_t dev, uint64_t len, uint64_t *out_buf) {
         return 0;
     }
 }
+// The pools here matter: without one, `contents` leaves the buffer retained by the main thread until exit.
 int32_t wb_buffer_write(uint64_t buf, uint64_t off, const uint8_t *src, size_t len) {
-    id<MTLBuffer> b = WB_OBJ(id<MTLBuffer>, buf);
-    if (off > b.length || len > b.length - off) return wb_fail("buffer write out of range");
-    memcpy((uint8_t *)b.contents + off, src, len);
-    return 0;
+    @autoreleasepool {
+        id<MTLBuffer> b = WB_OBJ(id<MTLBuffer>, buf);
+        if (off > b.length || len > b.length - off) return wb_fail("buffer write out of range");
+        memcpy((uint8_t *)b.contents + off, src, len);
+        return 0;
+    }
 }
 int32_t wb_buffer_read(uint64_t buf, uint64_t off, uint8_t *dst, size_t len) {
-    id<MTLBuffer> b = WB_OBJ(id<MTLBuffer>, buf);
-    if (off > b.length || len > b.length - off) return wb_fail("buffer read out of range");
-    memcpy(dst, (const uint8_t *)b.contents + off, len);
-    return 0;
+    @autoreleasepool {
+        id<MTLBuffer> b = WB_OBJ(id<MTLBuffer>, buf);
+        if (off > b.length || len > b.length - off) return wb_fail("buffer read out of range");
+        memcpy(dst, (const uint8_t *)b.contents + off, len);
+        return 0;
+    }
 }
 int32_t wb_buffer_copy(uint64_t src, uint64_t src_off, uint64_t dst, uint64_t dst_off, uint64_t len) {
-    id<MTLBuffer> s = WB_OBJ(id<MTLBuffer>, src), d = WB_OBJ(id<MTLBuffer>, dst);
-    if (src_off > s.length || len > s.length - src_off) return wb_fail("buffer copy: source range out of bounds");
-    if (dst_off > d.length || len > d.length - dst_off) return wb_fail("buffer copy: target range out of bounds");
-    memmove((uint8_t *)d.contents + dst_off, (const uint8_t *)s.contents + src_off, len);
-    return 0;
+    @autoreleasepool {
+        id<MTLBuffer> s = WB_OBJ(id<MTLBuffer>, src), d = WB_OBJ(id<MTLBuffer>, dst);
+        if (src_off > s.length || len > s.length - src_off) return wb_fail("buffer copy: source range out of bounds");
+        if (dst_off > d.length || len > d.length - dst_off) return wb_fail("buffer copy: target range out of bounds");
+        uint8_t *to = (uint8_t *)d.contents + dst_off;
+        const uint8_t *from = (const uint8_t *)s.contents + src_off;
+        const size_t chunk = 2 << 20;
+        if (len < 2 * chunk || s == d) { memmove(to, from, len); return 0; }
+        dispatch_apply((len + chunk - 1) / chunk, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^(size_t i) {
+            const size_t a = i * chunk;
+            memcpy(to + a, from + a, a + chunk > len ? len - a : chunk);
+        });
+        return 0;
+    }
 }
 int32_t wb_library_new(uint64_t dev, uint64_t *out_lib) {
     @autoreleasepool {

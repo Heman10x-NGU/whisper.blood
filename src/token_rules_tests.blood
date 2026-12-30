@@ -40,3 +40,19 @@ test "the suppress mask has 91 bits and covers the special tokens" {
 test "avg_logprob divides by the token count plus 1" {
     assert avg_logprob(-6.0, 2) == -2.0f32
 }
+
+test "the text mask frees only the two double-quote tokens" {
+    let a = suppress_mask()
+    let b = text_mask()
+    let freed: u32 = 0
+    for id in 0u32..N_VOCAB {
+        let i = (id / 8).to_u64()
+        let was = (a[i].to_u32() >> (id % 8)) & 1u32
+        let now = (b[i].to_u32() >> (id % 8)) & 1u32
+        if was != now {
+            assert id == 1 || id == 366
+            freed += 1
+        }
+    }
+    assert freed == 2
+}

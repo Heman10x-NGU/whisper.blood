@@ -22,6 +22,13 @@ Copyright (c) 2026 blood-metal contributors.
   `ggml-*.bin` model files that whisper.cpp publishes, unmodified. `audio/jfk.wav` is
   whisper.cpp's sample file. whisper.cpp v1.9.6 is the benchmark baseline. None of its code is
   in this repository.
+- FUTO ACFT Whisper weights, by FUTO: Apache License 2.0, as stated on the model cards of
+  <https://huggingface.co/futo-org/acft-whisper-base.en> and
+  <https://huggingface.co/futo-org/acft-whisper-small.en>. They are fine-tuned from OpenAI Whisper to
+  accept a shorter audio context, which `--trim` needs. `tests/acft2ggml.py` converts them to the
+  `ggml-*.bin` format (it copies the weights into a stock file, as FP16 where that file uses FP16).
+  The training code, <https://github.com/futo-org/whisper-acft>, is under the MIT License. Neither
+  the weights nor FUTO's code is in this repository.
 
 ## Data
 

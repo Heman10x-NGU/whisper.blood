@@ -70,3 +70,10 @@ kernel void mm_dec_f16_r1(device const half *w [[buffer(0)]], device const float
     }
   }
 }
+
+// The same kernel for 9 to 16, 17 to 24, and 25 to 32 rows. x must hold 16, 24, or 32 rows.
+#define MM_ROWS(NAME, R) template [[host_name(NAME)]] kernel void mm_f16<R>(device const half *, device const float *, device float *, \
+    constant MmParams &, device const float *, threadgroup float *, uint, uint, uint, uint, uint);
+MM_ROWS("mm_dec_f16_r16", 2)
+MM_ROWS("mm_dec_f16_r24", 3)
+MM_ROWS("mm_dec_f16_r32", 4)

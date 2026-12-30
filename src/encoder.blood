@@ -88,57 +88,63 @@ pub fn Encoder.enc_window(en: Encoder, e: Enc, mel: Mel, first: u32, n: u32) nee
 }
 
 /// Groups 2 to 12: x1 to the encoder output in `y`.
-pub fn Encoder.enc_body(en: Encoder, e: Enc, m: Model) needs { GpuSys } fails { GpuError } {
+pub fn Encoder.enc_body(en: Encoder, e: Enc, m: Model) needs { GpuSys } fails { GpuError } { en.body(e, m, CTX)? }
+
+/// The same for the first `ctx` of the 1500 positions.
+priv fn Encoder.body(en: Encoder, e: Enc, m: Model, ctx: u32) needs { GpuSys } fails { GpuError } {
     let w = m.weights
     let d = en.cfg.d
-    en.mm.enc(e, w, m.conv1, at0(en.x1), at0(en.h1), WIN, true)?
+    en.mm.enc(e, w, m.conv1, at0(en.x1), at0(en.h1), 2 * ctx, true)?
     e.barrier()?
-    en.ops.enc_unfold2(e, at0(en.h1), at0(en.x2), WIN, CTX, d, 2)?
+    en.ops.enc_unfold2(e, at0(en.h1), at0(en.x2), 2 * ctx, ctx, d, 2)?
     e.barrier()?
-    en.mm.enc(e, w, m.conv2, at0(en.x2), at0(en.conv), CTX, true)?
+    en.mm.enc(e, w, m.conv2, at0(en.x2), at0(en.conv), ctx, true)?
     e.barrier()?
-    en.ops.enc_add_ln(e, at0(en.conv), At { buf: w, off: m.enc_pos }, w, m.enc[0].self_attn.ln, at0(en.h), at0(en.y), CTX, d, CTX)?
+    en.ops.enc_add_ln(e, at0(en.conv), At { buf: w, off: m.enc_pos }, w, m.enc[0].self_attn.ln, at0(en.h), at0(en.y), ctx, d, ctx)?
     e.barrier()?
     let n_layers = m.enc.len()
     for i in 0u64..n_layers {
         let b = m.enc[i]
         let s = b.self_attn
-        en.mm.enc(e, w, s.q, at0(en.y), at0(en.q), CTX, false)?
-        en.mm.enc(e, w, s.k, at0(en.y), at0(en.k), CTX, false)?
-        en.mm.enc(e, w, s.v, at0(en.y), at0(en.v), CTX, false)?
+        en.mm.enc(e, w, s.q, at0(en.y), at0(en.q), ctx, false)?
+        en.mm.enc(e, w, s.k, at0(en.y), at0(en.k), ctx, false)?
+        en.mm.enc(e, w, s.v, at0(en.y), at0(en.v), ctx, false)?
         e.barrier()?
-        en.att.enc(e, at0(en.q), at0(en.k), at0(en.v), at0(en.a), CTX, en.cfg.n_head, 1)?
+        en.att.enc(e, at0(en.q), at0(en.k), at0(en.v), at0(en.a), ctx, en.cfg.n_head, 1)?
         e.barrier()?
-        en.mm.enc(e, w, s.out, at0(en.a), at0(en.o), CTX, false)?
+        en.mm.enc(e, w, s.out, at0(en.a), at0(en.o), ctx, false)?
         e.barrier()?
-        en.ops.enc_add_ln(e, at0(en.h), at0(en.o), w, b.mlp_ln, at0(en.h), at0(en.y), CTX, d, CTX)?
+        en.ops.enc_add_ln(e, at0(en.h), at0(en.o), w, b.mlp_ln, at0(en.h), at0(en.y), ctx, d, ctx)?
         e.barrier()?
-        en.mm.enc(e, w, b.fc1, at0(en.y), at0(en.g), CTX, true)?
+        en.mm.enc(e, w, b.fc1, at0(en.y), at0(en.g), ctx, true)?
         e.barrier()?
-        en.mm.enc(e, w, b.fc2, at0(en.g), at0(en.o), CTX, false)?
+        en.mm.enc(e, w, b.fc2, at0(en.g), at0(en.o), ctx, false)?
         e.barrier()?
         let next = if i + 1 < n_layers { m.enc[i + 1].self_attn.ln } else { m.enc_ln }
-        en.ops.enc_add_ln(e, at0(en.h), at0(en.o), w, next, at0(en.h), at0(en.y), CTX, d, CTX)?
+        en.ops.enc_add_ln(e, at0(en.h), at0(en.o), w, next, at0(en.h), at0(en.y), ctx, d, ctx)?
         e.barrier()?
     }
 }
 
 /// Groups 13 and 14: cross K and V of every decoder layer from `y`, stored in slot `slot`.
-pub fn Encoder.enc_cross(en: Encoder, e: Enc, m: Model, slot: u32) needs { GpuSys } fails { GpuError } {
+pub fn Encoder.enc_cross(en: Encoder, e: Enc, m: Model, slot: u32) needs { GpuSys } fails { GpuError } { en.cross(e, m, slot, CTX)? }
+
+/// The same for `ctx` positions. The cache keeps room for 1500 per slot.
+priv fn Encoder.cross(en: Encoder, e: Enc, m: Model, slot: u32, ctx: u32) needs { GpuSys } fails { GpuError } {
     if slot >= en.n_slots { fail GpuError { message: "slot $slot of ${en.n_slots}" } }
     let w = m.weights
     let td = CTX.to_u64() * en.cfg.d.to_u64() * 4
     for l in 0u64..m.dec.len() {
         let .Some(c) = m.dec[l].cross else { fail GpuError { message: "decoder layer $l has no cross attention" } }
-        en.mm.enc(e, w, c.k, at0(en.y), At { buf: en.ck, off: l * td }, CTX, false)?
-        en.mm.enc(e, w, c.v, at0(en.y), At { buf: en.cv, off: l * td }, CTX, false)?
+        en.mm.enc(e, w, c.k, at0(en.y), At { buf: en.ck, off: l * td }, ctx, false)?
+        en.mm.enc(e, w, c.v, at0(en.y), At { buf: en.cv, off: l * td }, ctx, false)?
     }
     e.barrier()?
     let layer = en.cfg.n_head.to_u64() * CTX.to_u64() * 64 * 2
     for l in 0u64..m.dec.len() {
         let sl = At { buf: en.slots, off: 4 * slot.to_u64() }
-        en.ops.enc_kv_store(e, At { buf: en.ck, off: l * td }, At { buf: en.kc, off: l * layer }, sl, at0(en.zero), CTX, CTX, en.cfg.n_head, CTX, en.slot_stride)?
-        en.ops.enc_kv_store(e, At { buf: en.cv, off: l * td }, At { buf: en.vc, off: l * layer }, sl, at0(en.zero), CTX, CTX, en.cfg.n_head, CTX, en.slot_stride)?
+        en.ops.enc_kv_store(e, At { buf: en.ck, off: l * td }, At { buf: en.kc, off: l * layer }, sl, at0(en.zero), ctx, ctx, en.cfg.n_head, CTX, en.slot_stride)?
+        en.ops.enc_kv_store(e, At { buf: en.cv, off: l * td }, At { buf: en.vc, off: l * layer }, sl, at0(en.zero), ctx, ctx, en.cfg.n_head, CTX, en.slot_stride)?
     }
 }
 
@@ -150,4 +156,17 @@ pub fn Encoder.run(en: Encoder, g: Gpu, m: Model, mel: Mel, first: u32, n: u32, 
     en.enc_cross(e, m, slot)?
     e.submit()?
     e.wait()?
+}
+
+/// Submits a window with `ctx` positions and returns without waiting. Metal runs command buffers
+/// that share buffers in submission order, so windows and decoder steps can be queued back to back.
+pub fn Encoder.submit(en: Encoder, g: Gpu, m: Model, mel: Mel, first: u32, n: u32, slot: u32, ctx: u32, peak: f32) -> Enc needs { GpuSys } fails { GpuError } {
+    if ctx < 64 || ctx > CTX || n > 2 * ctx { fail GpuError { message: "context $ctx for $n frames" } }
+    let e = g.begin()?
+    en.ops.enc_mel_window(e, at0(mel.buf), at0(en.x1), first, n, peak)?
+    e.barrier()?
+    en.body(e, m, ctx)?
+    en.cross(e, m, slot, ctx)?
+    e.submit()?
+    e
 }

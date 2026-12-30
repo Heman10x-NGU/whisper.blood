@@ -113,6 +113,13 @@ pub fn Buf.read(b: Buf, off: u64, mut dst: [u8]) needs { GpuSys } fails { GpuErr
     check(GpuSys.wb_buffer_read(b.raw, off, mut dst))?
 }
 
+/// Frees the buffer (and unmaps a mapped file). Command buffers do not retain what they use, so
+/// every one that touches it must have finished. No copy of the handle may be used afterwards.
+pub fn Buf.release(b: Buf) needs { GpuSys } { GpuSys.wb_release(b.raw) }
+
+/// The same for a pipeline.
+pub fn Pipe.release(p: Pipe) needs { GpuSys } { GpuSys.wb_release(p.raw) }
+
 /// Copies `len` bytes from `src` at `src_off` to `dst` at `dst_off`. Fails when either range is out of bounds.
 pub fn Buf.copy_to(src: Buf, src_off: u64, dst: Buf, dst_off: u64, len: u64) needs { GpuSys } fails { GpuError } {
     check(GpuSys.wb_buffer_copy(src.raw, src_off, dst.raw, dst_off, len))?

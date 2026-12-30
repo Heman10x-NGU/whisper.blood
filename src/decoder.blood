@@ -3,6 +3,8 @@
 namespace wb
 
 pub const MAX_ROWS: u32 = 8
+/// Rows of a chained batch.
+pub const MAX_BATCH: u32 = 32
 /// Self-attention cache length: a window samples at most 224 tokens after the start token.
 pub const SELF_CAP: u32 = 256
 priv const CROSS_CAP: u32 = 1500
@@ -44,6 +46,7 @@ pub struct Decoder {
     priv full: Buf
     priv ranges: Buf
     priv mask: Buf
+    priv text_mask: Buf
     priv out: Buf
     priv mm: DecMatmulPipes
     priv attn: DecAttnPipes
@@ -53,18 +56,23 @@ pub struct Decoder {
 priv fn z(b: Buf) -> At { At { buf: b, off: 0 } }
 
 /// Uses the cross caches of `en`, so the encoder must write a slot before the decoder reads it.
-pub fn Decoder.open(g: Gpu, m: Model, l: Lanes, en: Encoder) -> Decoder needs { GpuSys } fails { GpuError } {
+pub fn Decoder.open(g: Gpu, m: Model, l: Lanes, en: Encoder) -> Decoder needs { GpuSys } fails { GpuError } { Decoder.open_batch(g, m, l, en, MAX_ROWS)? }
+
+/// The same with room for `batch` rows, a multiple of 8 up to MAX_BATCH. `chain` needs MAX_BATCH.
+pub fn Decoder.open_batch(g: Gpu, m: Model, l: Lanes, en: Encoder, batch: u32) -> Decoder needs { GpuSys } fails { GpuError } {
     let c = m.cfg
-    let rows = MAX_ROWS.to_u64()
+    let rows = batch.to_u64()
     let d = c.d.to_u64()
     let self_stride = c.n_text_layer.to_u64() * c.n_head.to_u64() * SELF_CAP.to_u64() * 64
     let rd = rows * d * 4
     let full: Vec<u8> = []
-    for _r in 0u32..MAX_ROWS { full.push_u32_le(CROSS_CAP) }
+    for _r in 0u32..batch { full.push_u32_le(CROSS_CAP) }
     let fb = g.buffer(rows * 4)?
     fb.write(0, full)?
     let mask = g.buffer(MASK_WORDS.to_u64() * 4)?
     mask.write(0, suppress_mask())?
+    let text = g.buffer(MASK_WORDS.to_u64() * 4)?
+    text.write(0, text_mask())?
     Decoder {
         cfg: c,
         n_slots: en.n_slots,
@@ -92,10 +100,59 @@ pub fn Decoder.open(g: Gpu, m: Model, l: Lanes, en: Encoder) -> Decoder needs { 
         full: fb,
         ranges: g.buffer(rows * 16)?,
         mask: mask,
+        text_mask: text,
         out: g.buffer(rows * 16)?,
         mm: DecMatmulPipes.open(g, l)?,
         attn: DecAttnPipes.open(g, l)?,
         ops: OpsPipes.open(g, l)?,
+    }
+}
+
+/// Every decoder block for `b` rows: hidden states in `h` and `y` in, final LayerNorm in `y` out.
+/// `slots`, `pos`, `lens` (self cache), and `full` (cross cache) hold one u32 per row.
+priv fn Decoder.layers(dc: Decoder, e: Enc, m: Model, b: u32, slots: At, pos: At, lens: At, full: At) needs { GpuSys } fails { GpuError } {
+    let w = m.weights
+    let d = dc.cfg.d
+    let hh = dc.cfg.n_head
+    let self_layer = hh.to_u64() * SELF_CAP.to_u64() * 64 * 2
+    let cross_layer = hh.to_u64() * CROSS_CAP.to_u64() * 64 * 2
+    let n_layers = m.dec.len()
+    for l in 0u64..n_layers {
+        let blk = m.dec[l]
+        let s = blk.self_attn
+        let .Some(c) = blk.cross else { fail GpuError { message: "decoder layer $l has no cross attention" } }
+        let ks = At { buf: dc.ks, off: l * self_layer }
+        let vs = At { buf: dc.vs, off: l * self_layer }
+        dc.mm.enc(e, w, s.q, z(dc.y), z(dc.q), b, false)?
+        dc.mm.enc(e, w, s.k, z(dc.y), z(dc.k), b, false)?
+        dc.mm.enc(e, w, s.v, z(dc.y), z(dc.v), b, false)?
+        e.barrier()?
+        dc.ops.enc_kv_store(e, z(dc.k), ks, slots, pos, b, 1, hh, SELF_CAP, dc.self_stride)?
+        dc.ops.enc_kv_store(e, z(dc.v), vs, slots, pos, b, 1, hh, SELF_CAP, dc.self_stride)?
+        e.barrier()?
+        dc.attn.enc(e, z(dc.q), ks, vs, z(dc.att), slots, lens, hh, SELF_CAP, dc.self_stride, b, SELF_THREADS)?
+        e.barrier()?
+        dc.mm.enc(e, w, s.out, z(dc.att), z(dc.o), b, false)?
+        e.barrier()?
+        dc.ops.enc_add_ln(e, z(dc.h), z(dc.o), w, c.ln, z(dc.h), z(dc.y), b, d, b)?
+        e.barrier()?
+        dc.mm.enc(e, w, c.q, z(dc.y), z(dc.q), b, false)?
+        e.barrier()?
+        let kc = At { buf: dc.kc, off: l * cross_layer }
+        let vc = At { buf: dc.vc, off: l * cross_layer }
+        dc.attn.enc(e, z(dc.q), kc, vc, z(dc.att), slots, full, hh, CROSS_CAP, dc.cross_stride, b, CROSS_THREADS)?
+        e.barrier()?
+        dc.mm.enc(e, w, c.out, z(dc.att), z(dc.o), b, false)?
+        e.barrier()?
+        dc.ops.enc_add_ln(e, z(dc.h), z(dc.o), w, blk.mlp_ln, z(dc.h), z(dc.y), b, d, b)?
+        e.barrier()?
+        dc.mm.enc(e, w, blk.fc1, z(dc.y), z(dc.g), b, true)?
+        e.barrier()?
+        dc.mm.enc(e, w, blk.fc2, z(dc.g), z(dc.o), b, false)?
+        e.barrier()?
+        let next = if l + 1 < n_layers { m.dec[l + 1].self_attn.ln } else { m.dec_ln }
+        dc.ops.enc_add_ln(e, z(dc.h), z(dc.o), w, next, z(dc.h), z(dc.y), b, d, b)?
+        e.barrier()?
     }
 }
 
@@ -127,52 +184,12 @@ pub fn Decoder.step(dc: Decoder, g: Gpu, m: Model, rows: [Row], want_no_speech: 
     let b = n.to_u32()
     let w = m.weights
     let d = dc.cfg.d
-    let hh = dc.cfg.n_head
     let e = g.begin()?
     dc.ops.enc_embed(e, z(dc.tok), z(dc.pos), w, m.embed, m.dec_pos, z(dc.a), z(dc.b), b)?
     e.barrier()?
     dc.ops.enc_add_ln(e, z(dc.a), z(dc.b), w, m.dec[0].self_attn.ln, z(dc.h), z(dc.y), b, d, b)?
     e.barrier()?
-    let self_layer = hh.to_u64() * SELF_CAP.to_u64() * 64 * 2
-    let cross_layer = hh.to_u64() * CROSS_CAP.to_u64() * 64 * 2
-    let n_layers = m.dec.len()
-    for l in 0u64..n_layers {
-        let blk = m.dec[l]
-        let s = blk.self_attn
-        let .Some(c) = blk.cross else { fail GpuError { message: "decoder layer $l has no cross attention" } }
-        let ks = At { buf: dc.ks, off: l * self_layer }
-        let vs = At { buf: dc.vs, off: l * self_layer }
-        dc.mm.enc(e, w, s.q, z(dc.y), z(dc.q), b, false)?
-        dc.mm.enc(e, w, s.k, z(dc.y), z(dc.k), b, false)?
-        dc.mm.enc(e, w, s.v, z(dc.y), z(dc.v), b, false)?
-        e.barrier()?
-        dc.ops.enc_kv_store(e, z(dc.k), ks, z(dc.slots), z(dc.pos), b, 1, hh, SELF_CAP, dc.self_stride)?
-        dc.ops.enc_kv_store(e, z(dc.v), vs, z(dc.slots), z(dc.pos), b, 1, hh, SELF_CAP, dc.self_stride)?
-        e.barrier()?
-        dc.attn.enc(e, z(dc.q), ks, vs, z(dc.att), z(dc.slots), z(dc.lens), hh, SELF_CAP, dc.self_stride, b, SELF_THREADS)?
-        e.barrier()?
-        dc.mm.enc(e, w, s.out, z(dc.att), z(dc.o), b, false)?
-        e.barrier()?
-        dc.ops.enc_add_ln(e, z(dc.h), z(dc.o), w, c.ln, z(dc.h), z(dc.y), b, d, b)?
-        e.barrier()?
-        dc.mm.enc(e, w, c.q, z(dc.y), z(dc.q), b, false)?
-        e.barrier()?
-        let kc = At { buf: dc.kc, off: l * cross_layer }
-        let vc = At { buf: dc.vc, off: l * cross_layer }
-        dc.attn.enc(e, z(dc.q), kc, vc, z(dc.att), z(dc.slots), z(dc.full), hh, CROSS_CAP, dc.cross_stride, b, CROSS_THREADS)?
-        e.barrier()?
-        dc.mm.enc(e, w, c.out, z(dc.att), z(dc.o), b, false)?
-        e.barrier()?
-        dc.ops.enc_add_ln(e, z(dc.h), z(dc.o), w, blk.mlp_ln, z(dc.h), z(dc.y), b, d, b)?
-        e.barrier()?
-        dc.mm.enc(e, w, blk.fc1, z(dc.y), z(dc.g), b, true)?
-        e.barrier()?
-        dc.mm.enc(e, w, blk.fc2, z(dc.g), z(dc.o), b, false)?
-        e.barrier()?
-        let next = if l + 1 < n_layers { m.dec[l + 1].self_attn.ln } else { m.dec_ln }
-        dc.ops.enc_add_ln(e, z(dc.h), z(dc.o), w, next, z(dc.h), z(dc.y), b, d, b)?
-        e.barrier()?
-    }
+    dc.layers(e, m, b, z(dc.slots), z(dc.pos), z(dc.lens), z(dc.full))?
     dc.mm.enc(e, w, m.embed, z(dc.y), z(dc.logits), b, false)?
     e.barrier()?
     dc.ops.enc_pick(e, z(dc.logits), z(dc.ranges), z(dc.mask), z(dc.out), N_VOCAB, b, want_no_speech)?
@@ -247,6 +264,116 @@ pub fn Decoder.greedy(dc: Decoder, g: Gpu, m: Model, slots: [u32], mut step_ns: 
     for i in 0u64..n {
         let k = toks[i].len()
         out.push(Decoded { tokens: toks[i].clone(), avg_logprob: avg_logprob(sums[i], k), no_speech: ns[i], hit_limit: k == SAMPLE_LEN.to_u64() })
+    }
+    out
+}
+
+/// Steps per command buffer, command buffers in flight, and bytes of one u32 per row.
+priv const CHAIN: u32 = 4
+priv const IN_FLIGHT: u64 = 2
+priv const RING: u64 = 4
+priv const LINE: u64 = 128
+
+priv struct Flight { enc: Enc, first: u32, n: u32, rows: Vec<u64> }
+
+/// Greedy decoding without timestamps of every slot in `slots`, whose cross caches hold ctx[i]
+/// frames. The GPU feeds each token to the next step, so the CPU never waits inside a chain. A
+/// row that ends keeps running until its last command buffer; those tokens are dropped.
+pub fn Decoder.chain(dc: Decoder, g: Gpu, m: Model, slots: [u32], ctx: [u32]) -> Vec<Decoded> needs { GpuSys } fails { GpuError } {
+    let n = slots.len()
+    if n == 0 || n > MAX_BATCH.to_u64() { fail GpuError { message: "chain with $n rows, 1 to $MAX_BATCH allowed" } }
+    let steps = SAMPLE_LEN + 1
+    // Tables of one LINE per step: the position, and the self cache length after the step.
+    let pt: Vec<u8> = []
+    let lt: Vec<u8> = []
+    for s in 0u32..steps { for _r in 0u32..MAX_BATCH { pt.push_u32_le(s); lt.push_u32_le(s + 1) } }
+    let pos = g.buffer(pt.len())?
+    pos.write(0, pt)?
+    let lens = g.buffer(lt.len())?
+    lens.write(0, lt)?
+    let sot: Vec<u8> = []
+    let nts: Vec<u8> = []
+    for _r in 0u32..MAX_BATCH { sot.push_u32_le(SOT); nts.push_u32_le(NO_TIMESTAMPS) }
+    let start = g.buffer(2 * LINE)?
+    start.write(0, sot)?
+    start.write(LINE, nts)?
+    let tok = g.buffer(LINE)?
+    let log = g.buffer(steps.to_u64() * MAX_BATCH.to_u64() * 16)?
+    let sring = g.buffer(RING * LINE)?
+    let cring = g.buffer(RING * LINE)?
+    let w = m.weights
+    let d = dc.cfg.d
+
+    let toks: Vec<Vec<u32>> = []
+    let sums: Vec<f64> = []
+    let ns: Vec<f32> = []
+    let done: Vec<bool> = []
+    for _i in 0u64..n { toks.push([]); sums.push(0.0); ns.push(0.0); done.push(false) }
+    let flights: Vec<Flight> = []
+    let head: u64 = 0
+    let step: u32 = 0
+    while true {
+        while flights.len() - head < IN_FLIGHT && step < steps {
+            let rows: Vec<u64> = []
+            for i in 0u64..n { if !done[i] { rows.push(i) } }
+            if rows.len() == 0 { break }
+            let at = (flights.len() % RING) * LINE
+            let sb: Vec<u8> = []
+            let cb: Vec<u8> = []
+            for i in rows { sb.push_u32_le(slots[i]); cb.push_u32_le(ctx[i]) }
+            sring.write(at, sb)?
+            cring.write(at, cb)?
+            let sl = At { buf: sring, off: at }
+            let b = rows.len().to_u32()
+            let k = if steps - step < CHAIN { steps - step } else { CHAIN }
+            let e = g.begin()?
+            for s in step..(step + k) {
+                let line = s.to_u64() * LINE
+                let input = if s == 0 { z(start) } else if s == 1 { At { buf: start, off: LINE } } else { z(tok) }
+                dc.ops.enc_embed_slot(e, input, At { buf: pos, off: line }, sl, w, m.embed, m.dec_pos, z(dc.a), z(dc.b), b)?
+                e.barrier()?
+                dc.ops.enc_add_ln(e, z(dc.a), z(dc.b), w, m.dec[0].self_attn.ln, z(dc.h), z(dc.y), b, d, b)?
+                e.barrier()?
+                dc.layers(e, m, b, sl, At { buf: pos, off: line }, At { buf: lens, off: line }, At { buf: cring, off: at })?
+                dc.mm.enc(e, w, m.embed, z(dc.y), z(dc.logits), b, false)?
+                e.barrier()?
+                if s == 0 {
+                    dc.ops.enc_pick(e, z(dc.logits), z(dc.ranges), z(dc.mask), z(dc.out), N_VOCAB, b, true)?
+                } else {
+                    dc.ops.enc_pick_text(e, z(dc.logits), z(dc.text_mask), z(tok), At { buf: log, off: line * 4 }, sl, N_VOCAB, b, s == 1)?
+                }
+                e.barrier()?
+            }
+            e.submit()?
+            flights.push(Flight { enc: e, first: step, n: k, rows: rows })
+            step += k
+        }
+        if head == flights.len() { break }
+        let f = flights[head]
+        head += 1
+        let _span = f.enc.wait()?
+        for s in f.first..(f.first + f.n) {
+            let raw: Vec<u8> = Vec.filled(if s == 0 { f.rows.len() * 16 } else { LINE * 4 }, 0u8)
+            if s == 0 {
+                dc.out.read(0, mut raw)?
+                for j in 0u64..f.rows.len() { ns[f.rows[j]] = std.f32.from_bits(std.bytes.load_u32_le(raw, 16 * j + 8)) }
+                continue
+            }
+            log.read(s.to_u64() * LINE * 4, mut raw)?
+            for i in f.rows {
+                if done[i] { continue }
+                let at = 16 * slots[i].to_u64()
+                let t = std.bytes.load_u32_le(raw, at)
+                sums[i] = sums[i] + std.f32.from_bits(std.bytes.load_u32_le(raw, at + 4)).to_f64()
+                if t == EOT { done[i] = true } else { toks[i].push(t) }
+            }
+        }
+    }
+    // The loop ends only after every command buffer was waited for.
+    for x in [pos, lens, start, tok, log, sring, cring] { x.release() }
+    let out: Vec<Decoded> = []
+    for i in 0u64..n {
+        out.push(Decoded { tokens: toks[i].clone(), avg_logprob: avg_logprob(sums[i], toks[i].len()), no_speech: ns[i], hit_limit: !done[i] })
     }
     out
 }

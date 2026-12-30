@@ -1,0 +1,88 @@
+/// Independent chunks: cut at silence, decode without timestamps, any order, up to 32 at once.
+namespace wb
+
+/// One chunk of the recording, in 10 ms frames, and its encoder context.
+@derive(Copy)
+pub struct Chunk { pub first: u32, pub n: u32, pub ctx: u32 }
+
+/// Digital silence: an RMS of 1 over 160 samples. Real speech can be as quiet as RMS 7.
+priv const QUIET: u64 = 160
+
+/// Greedy cuts: each chunk ends at the quietest 200 ms between `lo` and `hi` frames after its
+/// start (the latest one on a tie). `trim` shortens the encoder context to the chunk.
+pub fn plan_chunks(energy: [u64], lo: u64, hi: u64, trim: bool) -> Vec<Chunk> {
+    let n = energy.len()
+    let out: Vec<Chunk> = []
+    let a: u64 = 0
+    while a < n {
+        let b = n
+        if n - a > hi {
+            let best: u64 = 0
+            b = a + lo
+            for j in (a + lo)..(a + hi) {
+                let s: u64 = 0
+                let top = if j + 10 > n { n } else { j + 10 }
+                for k in (j - 10)..top { s += energy[k] }
+                if j == a + lo || s <= best {
+                    best = s
+                    b = j
+                }
+            }
+        }
+        let loud = false
+        for k in a..b { if energy[k] > QUIET { loud = true } }
+        let len = (b - a).to_u32()
+        let want = (len / 2 + 64 + 63) / 64 * 64
+        if loud { out.push(Chunk { first: a.to_u32(), n: len, ctx: if trim && want < 1500 { want } else { 1500 } }) }
+        a = b
+    }
+    out
+}
+
+/// Runs every chunk, longest first in batches of up to `en.n_slots`. One lane and one segment per chunk.
+pub fn run_chunks(g: Gpu, m: Model, mel: Mel, en: Encoder, dc: Decoder, chunks: [Chunk]) -> Transcript needs { GpuSys } fails { GpuError } {
+    let order: Vec<u64> = []
+    for want in 0u32..3001 {
+        for i in 0u64..chunks.len() { if chunks[i].n == 3000 - want { order.push(i) } }
+    }
+    let texts: Vec<Vec<u32>> = []
+    for _c in chunks { texts.push([]) }
+    let windows: Vec<Window> = []
+    let times = LaneTimes { encode_ns: 0, decode_ns: 0, rounds: 0 }
+    let at: u64 = 0
+    while at < order.len() {
+        let k = if order.len() - at < en.n_slots.to_u64() { order.len() - at } else { en.n_slots.to_u64() }
+        let t0 = std.perf.now_ns()
+        let slots: Vec<u32> = []
+        let ctx: Vec<u32> = []
+        let encs: Vec<Enc> = []
+        for j in 0u64..k {
+            let c = chunks[order[at + j]]
+            let peak = mel.peaks[c.first.to_u64()]
+            for f in c.first.to_u64()..(c.first + c.n).to_u64() { if mel.peaks[f] > peak { peak = mel.peaks[f] } }
+            encs.push(en.submit(g, m, mel, c.first, c.n, j.to_u32(), c.ctx, peak)?)
+            slots.push(j.to_u32())
+            ctx.push(c.ctx)
+        }
+        for e in encs { let _span = e.wait()? }
+        let t1 = std.perf.now_ns()
+        let res = dc.chain(g, m, slots, ctx)?
+        let t2 = std.perf.now_ns()
+        times.encode_ns = times.encode_ns + (t1 - t0)
+        times.decode_ns = times.decode_ns + (t2 - t1)
+        times.rounds = times.rounds + 1
+        for j in 0u64..k {
+            let i = order[at + j]
+            let r = res[j]
+            windows.push(Window { lane: i.to_u32(), first_frame: chunks[i].first, n_frames: chunks[i].n, tokens: r.tokens.clone(), avg_logprob: r.avg_logprob, no_speech: r.no_speech, hit_limit: r.hit_limit })
+            if !(r.no_speech > 0.6 && r.avg_logprob < -0.5) { texts[i] = r.tokens.clone() }
+        }
+        at += k
+    }
+    let lanes: Vec<Lane> = []
+    for i in 0u64..chunks.len() {
+        let c = chunks[i]
+        lanes.push(Lane { id: i.to_u32(), seek: c.first + c.n, end: c.first + c.n, segments: [Segment { start: c.first, end: c.first + c.n, tokens: texts[i].clone() }] })
+    }
+    Transcript { windows: windows, lanes: lanes, times: times }
+}

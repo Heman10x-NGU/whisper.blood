@@ -1,10 +1,13 @@
 /// Command line entry.
 ///   whisper_blood selfcheck
 ///   whisper_blood info MODEL
-///   whisper_blood transcribe MODEL AUDIO.wav [--srt | --json] [--lanes N] [--stats]
+///   whisper_blood transcribe MODEL AUDIO.wav [--srt | --json] [--lanes N | --chunks | --trim] [--stats]
+///   whisper_blood serve MODEL [--trim]
+/// `--trim` shortens the encoder context to each chunk. It needs weights fine-tuned for that (FUTO
+/// ACFT, converted with `tests/acft2ggml.py`); stock Whisper weights lose accuracy with it.
 namespace wb
 
-priv const USAGE: str = "usage: whisper_blood selfcheck | info MODEL | transcribe MODEL AUDIO.wav [--srt | --json] [--lanes N] [--stats]"
+priv const USAGE: str = "usage: whisper_blood selfcheck | info MODEL | transcribe MODEL AUDIO.wav [--srt | --json] [--lanes N | --chunks | --trim] [--stats] | serve MODEL [--trim]"
 
 priv fn out_bytes(bytes: [u8]) needs { std.sys.Stdio } fails { GpuError } {
     try { std.sys.Stdio.write_out(bytes)? } catch {
@@ -19,6 +22,8 @@ priv fn transcribe(args: [str]) needs { GpuSys, std.sys.Stdio } fails { GpuError
     let format: str = "text"
     let max_lanes: u32 = 8
     let stats = false
+    let chunked = false
+    let trim = false
     let i: u64 = 3
     while i < args.len() {
         let a = args[i]
@@ -27,6 +32,11 @@ priv fn transcribe(args: [str]) needs { GpuSys, std.sys.Stdio } fails { GpuError
             format = if a == "--srt" { "srt" } else { "json" }
         } else if a == "--stats" {
             stats = true
+        } else if a == "--chunks" {
+            chunked = true
+        } else if a == "--trim" {
+            chunked = true
+            trim = true
         } else if a == "--lanes" {
             if i + 1 >= args.len() { fail GpuError { message: "--lanes needs a number from 1 to 8" } }
             i += 1
@@ -50,10 +60,22 @@ priv fn transcribe(args: [str]) needs { GpuSys, std.sys.Stdio } fails { GpuError
     let t1 = std.perf.now_ns()
     let mel = Mel.run(g, m, w, l)?
     let t2 = std.perf.now_ns()
-    let cuts = plan_cuts(mel.energy, max_lanes)
-    let en = Encoder.open(g, m, l, (cuts.len() - 1).to_u32())?
-    let dc = Decoder.open(g, m, l, en)?
-    let tr = run_lanes(g, m, mel, en, dc, cuts)?
+    let tr = if chunked {
+        let chunks = plan(mel, trim)
+        // Each slot caches 1500 cross K and V per layer and head: 18 MB for base.en, 55 MB for small.en.
+        let slot = m.dec.len() * m.cfg.n_head.to_u64() * 1500 * 64 * 4
+        let fit = 640u64 * 1024 * 1024 / slot
+        let most = if fit > 32 { 32u64 } else { fit }
+        let batch = (if chunks.len() < most { chunks.len() } else { most }).to_u32()
+        let en = Encoder.open(g, m, l, if batch == 0 { 1u32 } else { batch })?
+        let dc = Decoder.open_batch(g, m, l, en, MAX_BATCH)?
+        run_chunks(g, m, mel, en, dc, chunks)?
+    } else {
+        let cuts = plan_cuts(mel.energy, max_lanes)
+        let en = Encoder.open(g, m, l, (cuts.len() - 1).to_u32())?
+        let dc = Decoder.open(g, m, l, en)?
+        run_lanes(g, m, mel, en, dc, cuts)?
+    }
     let t3 = std.perf.now_ns()
     let rt = RunTimes { load_ns: t1 - t0, mel_ns: t2 - t1, encode_ns: tr.times.encode_ns, decode_ns: tr.times.decode_ns, total_ns: t3 - t0 }
     for win in tr.windows {
@@ -100,6 +122,12 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
                     info(args[1])?
                 }
                 "transcribe" => transcribe(args)?
+                "serve" => {
+                    if args.len() < 2 || args.len() > 3 || (args.len() == 3 && args[2] != "--trim") {
+                        fail GpuError { message: "usage: whisper_blood serve MODEL [--trim]" }
+                    }
+                    serve(args[1], args.len() == 3)?
+                }
                 _ => fail GpuError { message: USAGE }
             }
             0u8
@@ -109,5 +137,47 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
                 1u8
             }
         }
+    }
+}
+
+/// Trimmed chunks are 12 to 20 s, for ACFT weights. Full-context chunks are 20 to 30 s, for any weights.
+priv fn plan(mel: Mel, trim: bool) -> Vec<Chunk> {
+    if trim { plan_chunks(mel.energy, 1200, 2000, true) } else { plan_chunks(mel.energy, 2000, 3000, false) }
+}
+
+/// `serve MODEL [--trim]`: one WAV path per line on stdin, one `ok<TAB>text` or `err<TAB>message` line on
+/// stdout each. The model, the pipelines, and the caches stay loaded between requests.
+priv fn serve(path: str, trim: bool) needs { GpuSys, std.sys.Stdio } fails { GpuError } {
+    let g = Gpu.open()?
+    let l = Lanes.probe(g)?
+    let m = open_model(g, path)?
+    let en = Encoder.open(g, m, l, 4)?
+    let dc = Decoder.open_batch(g, m, l, en, MAX_BATCH)?
+    let input = std.io.StdinLineReader.new(std.io.Options {})
+    out("ready\n")?
+    loop {
+        let next = try { input.next_line()? } catch { _ => fail GpuError { message: "stdin: not a readable line" } }
+        let .Some(file) = next else { return }
+        let reply: Vec<u8> = []
+        try {
+            let w = Wav.open(g, file)?
+            // Only Mel.run reads the samples, and no command buffer is left running when it returns or fails.
+            let mel = try { Mel.run(g, m, w, l)? } catch {
+                GpuError { message } => {
+                    w.buf.release()
+                    fail GpuError { message: message }
+                }
+            }
+            w.buf.release()
+            let tr = run_chunks(g, m, mel, en, dc, plan(mel, trim))?
+            for b in std.bytes.of_str("ok\t") { reply.push(b) }
+            for b in text_out(m.vocab, tr) { reply.push(if b == 10u8 { 32u8 } else { b }) }
+            // Not freed when run_chunks fails: other windows of the batch may still be reading it.
+            mel.buf.release()
+        } catch {
+            GpuError { message } => { for b in std.bytes.of_str("err\t$message") { reply.push(b) } }
+        }
+        reply.push(10u8)
+        out_bytes(reply)?
     }
 }

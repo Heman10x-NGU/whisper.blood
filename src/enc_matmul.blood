@@ -5,7 +5,7 @@ namespace wb
 priv const ENC_R: u32 = 64
 priv const ENC_O: u32 = 64
 priv const ENC_K: u32 = 32
-priv const ENC_THREADS: u32 = 256
+priv const ENC_THREADS: u32 = 128
 
 @derive(Copy)
 pub struct EncMatmulPipes { priv plain: Pipe, priv bias: Pipe, priv bias_gelu: Pipe, priv gelu: Pipe, priv f32: Pipe }
@@ -18,6 +18,10 @@ pub fn EncMatmulPipes.open(g: Gpu, l: Lanes) -> EncMatmulPipes needs { GpuSys } 
         gelu: g.pipeline("mm_enc_f16", l.consts(false, true))?,
         f32: g.pipeline("mm_enc_f32", l.consts(false, false))?,
     }
+}
+
+pub fn EncMatmulPipes.release(p: EncMatmulPipes) needs { GpuSys } {
+    for pipe in [p.plain, p.bias, p.bias_gelu, p.gelu, p.f32] { pipe.release() }
 }
 
 priv fn mm_enc_dispatch(e: Enc, pipe: Pipe, w: Buf, m: Mat, x: At, y: At, n_rows: u32) needs { GpuSys } fails { GpuError } {
@@ -57,6 +61,8 @@ pub struct DecMatmulPipes {
     priv r1: Pipe
     priv r1_bias: Pipe
     priv r1_bias_gelu: Pipe
+    /// r16, r24, and r32, each plain, with bias, and with bias and gelu.
+    priv wide: [Pipe; 9]
 }
 
 pub fn DecMatmulPipes.open(g: Gpu, l: Lanes) -> DecMatmulPipes needs { GpuSys } fails { GpuError } {
@@ -67,6 +73,11 @@ pub fn DecMatmulPipes.open(g: Gpu, l: Lanes) -> DecMatmulPipes needs { GpuSys } 
         r1: g.pipeline("mm_dec_f16_r1", l.consts(false, false))?,
         r1_bias: g.pipeline("mm_dec_f16_r1", l.consts(true, false))?,
         r1_bias_gelu: g.pipeline("mm_dec_f16_r1", l.consts(true, true))?,
+        wide: [
+            g.pipeline("mm_dec_f16_r16", l.consts(false, false))?, g.pipeline("mm_dec_f16_r16", l.consts(true, false))?, g.pipeline("mm_dec_f16_r16", l.consts(true, true))?,
+            g.pipeline("mm_dec_f16_r24", l.consts(false, false))?, g.pipeline("mm_dec_f16_r24", l.consts(true, false))?, g.pipeline("mm_dec_f16_r24", l.consts(true, true))?,
+            g.pipeline("mm_dec_f16_r32", l.consts(false, false))?, g.pipeline("mm_dec_f16_r32", l.consts(true, false))?, g.pipeline("mm_dec_f16_r32", l.consts(true, true))?,
+        ],
     }
 }
 
@@ -83,11 +94,14 @@ pub fn DecMatmulPipes.enc_r8(p: DecMatmulPipes, e: Enc, w: Buf, m: Mat, x: At, y
 }
 
 priv fn mm_dec(p: DecMatmulPipes, e: Enc, w: Buf, m: Mat, x: At, y: At, n_rows: u32, gelu: bool, one: bool) needs { GpuSys } fails { GpuError } {
-    if n_rows == 0 || n_rows > 8 { fail GpuError { message: "mm_dec takes 1 to 8 rows, got $n_rows" } }
+    if n_rows == 0 || n_rows > 32 { fail GpuError { message: "mm_dec takes 1 to 32 rows, got $n_rows" } }
     if m.n_in % 8 != 0 || m.n_out % 8 != 0 { fail GpuError { message: "mm_dec: unsupported shape ${m.n_in}x${m.n_out}" } }
     let has_bias = m.bias is .Some(_)
     if gelu && !has_bias { fail GpuError { message: "mm_dec: gelu needs a bias" } }
-    let pipe = if has_bias {
+    let eights = (n_rows + 7) / 8
+    let pipe = if eights > 1 {
+        p.wide[(3 * (eights - 2)).to_u64() + if gelu { 2u64 } else if has_bias { 1u64 } else { 0u64 }]
+    } else if has_bias {
         if gelu { if one { p.r1_bias_gelu } else { p.r8_bias_gelu } } else { if one { p.r1_bias } else { p.r8_bias } }
     } else { if one { p.r1 } else { p.r8 } }
     e.pipe(pipe)?
@@ -96,6 +110,6 @@ priv fn mm_dec(p: DecMatmulPipes, e: Enc, w: Buf, m: Mat, x: At, y: At, n_rows: 
     e.buf(2, y.buf, y.off)?
     e.params(3, [m.n_in, m.n_out, n_rows, m.row_bytes])?
     e.buf(4, w, m.bias ?? m.off)?
-    if !one { e.tg_mem(0, 2048)? }
+    if !one { e.tg_mem(0, eights.to_u64() * 2048)? }
     e.dispatch([(m.n_out + DEC_O - 1) / DEC_O, 1u32, 1u32], [DEC_THREADS, 1u32, 1u32])?
 }

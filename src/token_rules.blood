@@ -4,6 +4,7 @@ namespace wb
 pub const EOT: u32 = 50256
 pub const SOT: u32 = 50257
 pub const NO_SPEECH: u32 = 50361
+pub const NO_TIMESTAMPS: u32 = 50362
 pub const TS_BEGIN: u32 = 50363
 pub const TS_LAST: u32 = 51863
 pub const N_VOCAB: u32 = 51864
@@ -18,12 +19,23 @@ priv const SUPPRESS: [u32; 91] = [1, 2, 7, 8, 9, 10, 14, 25, 26, 27, 28, 29, 31,
     11907, 13163, 13697, 13700, 14808, 15306, 16410, 16791, 17992, 19203, 19510, 20724, 22305, 22935, 27007,
     30109, 30420, 33409, 34949, 40283, 40493, 40549, 47282, 49146, 50257, 50357, 50358, 50359, 50360, 50361, 50362]
 
+/// `"` and ` "`.
+priv const QUOTES: [u32; 2] = [1, 366]
+
 /// The suppress mask as little-endian u32 words: bit `id % 32` of word `id / 32`.
 pub fn suppress_mask() -> Vec<u8> {
     let words: Vec<u32> = Vec.filled(MASK_WORDS.to_u64(), 0u32)
     for id in SUPPRESS { words[(id / 32).to_u64()] = words[(id / 32).to_u64()] | (1u32 << (id % 32)) }
     let out: Vec<u8> = []
     for w in words { out.push_u32_le(w) }
+    out
+}
+
+/// The mask for decoding without timestamps: the same, but double quotes stay allowed. With them
+/// banned, the model skips whole sentences of quoted dialogue.
+pub fn text_mask() -> Vec<u8> {
+    let out = suppress_mask()
+    for id in QUOTES { out[(id / 8).to_u64()] = out[(id / 8).to_u64()] & (255u32 ^ (1u32 << (id % 8))).to_u8() }
     out
 }
 
