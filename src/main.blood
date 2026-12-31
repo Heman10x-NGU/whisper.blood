@@ -1,13 +1,13 @@
 /// Command line entry.
 ///   whisper_blood selfcheck
 ///   whisper_blood info MODEL
-///   whisper_blood transcribe MODEL AUDIO.wav [--srt | --json] [--lanes N | --chunks | --trim] [--stats]
-///   whisper_blood serve MODEL [--trim]
+///   whisper_blood transcribe MODEL AUDIO.wav [--srt | --json] [--lanes N | --chunks | --trim] [--lang CODE] [--translate] [--stats]
+///   whisper_blood serve MODEL [--trim] [--lang CODE] [--translate]
 /// `--trim` shortens the encoder context to each chunk. It needs weights fine-tuned for that (FUTO
 /// ACFT, converted with `tests/acft2ggml.py`); stock Whisper weights lose accuracy with it.
 namespace wb
 
-priv const USAGE: str = "usage: whisper_blood selfcheck | info MODEL | transcribe MODEL AUDIO.wav [--srt | --json] [--lanes N | --chunks | --trim] [--stats] | serve MODEL [--trim]"
+priv const USAGE: str = "usage: whisper_blood selfcheck | info MODEL | transcribe MODEL AUDIO.wav [--srt | --json] [--lanes N | --chunks | --trim] [--lang CODE] [--translate] [--stats] | serve MODEL [--trim] [--lang CODE] [--translate]"
 
 priv fn out_bytes(bytes: [u8]) needs { std.sys.Stdio } fails { GpuError } {
     try { std.sys.Stdio.write_out(bytes)? } catch {
@@ -17,6 +17,26 @@ priv fn out_bytes(bytes: [u8]) needs { std.sys.Stdio } fails { GpuError } {
 
 priv fn out(text: str) needs { std.sys.Stdio } fails { GpuError } { out_bytes(std.bytes.of_str(text))? }
 
+priv fn resolve_opts(m: Model, lang_arg: str, translate: bool) -> DecodeOpts fails { GpuError } {
+    let tk = tokens_for(m.cfg.n_vocab)
+    if !tk.multilingual {
+        if translate { fail GpuError { message: "--translate requires a multilingual model (use a non-.en ggml model)" } }
+        let low = std.text.ascii_lower_str(lang_arg)
+        if low != "" && low != "auto" && low != "en" {
+            fail GpuError { message: "--lang '$lang_arg' requires a multilingual model (this model is English-only)" }
+        }
+        return default_opts()
+    }
+    let low = std.text.ascii_lower_str(lang_arg)
+    if low == "" || low == "auto" {
+        return DecodeOpts { lang: 0u32, translate: translate }
+    }
+    let .Some(tok) = lang_token(tk, low) else {
+        fail GpuError { message: "unknown language code '$lang_arg' (use ISO 639-1 codes like de, en, fr, es, or 'auto')" }
+    }
+    DecodeOpts { lang: tok, translate: translate }
+}
+
 priv fn transcribe(args: [str]) needs { GpuSys, std.sys.Stdio } fails { GpuError } {
     if args.len() < 3 { fail GpuError { message: USAGE } }
     let format: str = "text"
@@ -24,6 +44,8 @@ priv fn transcribe(args: [str]) needs { GpuSys, std.sys.Stdio } fails { GpuError
     let stats = false
     let chunked = false
     let trim = false
+    let lang_arg: str = ""
+    let translate = false
     let i: u64 = 3
     while i < args.len() {
         let a = args[i]
@@ -37,6 +59,12 @@ priv fn transcribe(args: [str]) needs { GpuSys, std.sys.Stdio } fails { GpuError
         } else if a == "--trim" {
             chunked = true
             trim = true
+        } else if a == "--translate" {
+            translate = true
+        } else if a == "--lang" {
+            if i + 1 >= args.len() { fail GpuError { message: "--lang needs a language code (e.g. de, en, auto)" } }
+            i += 1
+            lang_arg = args[i].clone()
         } else if a == "--lanes" {
             if i + 1 >= args.len() { fail GpuError { message: "--lanes needs a number from 1 to 8" } }
             i += 1
@@ -56,25 +84,26 @@ priv fn transcribe(args: [str]) needs { GpuSys, std.sys.Stdio } fails { GpuError
     let g = Gpu.open()?
     let l = Lanes.probe(g)?
     let m = open_model(g, args[1])?
+    let opts = resolve_opts(m, lang_arg, translate)?
     let w = try { Wav.open(g, args[2])? } catch { GpuError { message } => fail GpuError { message: about(args[2], message) } }
     let t1 = std.perf.now_ns()
     let mel = Mel.run(g, m, w, l)?
     let t2 = std.perf.now_ns()
     let tr = if chunked {
         let chunks = plan(mel, trim)
-        // Each slot caches 1500 cross K and V per layer and head: 18 MB for base.en, 55 MB for small.en.
+        // Each slot caches 1500 cross K and V per layer and head: 18 MB for base, 55 MB for small.
         let slot = m.dec.len() * m.cfg.n_head.to_u64() * 1500 * 64 * 4
         let fit = 640u64 * 1024 * 1024 / slot
         let most = if fit > 32 { 32u64 } else { fit }
         let batch = (if chunks.len() < most { chunks.len() } else { most }).to_u32()
         let en = Encoder.open(g, m, l, if batch == 0 { 1u32 } else { batch })?
         let dc = Decoder.open_batch(g, m, l, en, MAX_BATCH)?
-        run_chunks(g, m, mel, en, dc, chunks)?
+        run_chunks(g, m, mel, en, dc, chunks, opts)?
     } else {
         let cuts = plan_cuts(mel.energy, max_lanes)
         let en = Encoder.open(g, m, l, (cuts.len() - 1).to_u32())?
         let dc = Decoder.open(g, m, l, en)?
-        run_lanes(g, m, mel, en, dc, cuts)?
+        run_lanes(g, m, mel, en, dc, cuts, opts)?
     }
     let t3 = std.perf.now_ns()
     let rt = RunTimes { load_ns: t1 - t0, mel_ns: t2 - t1, encode_ns: tr.times.encode_ns, decode_ns: tr.times.decode_ns, total_ns: t3 - t0 }
@@ -123,10 +152,27 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
                 }
                 "transcribe" => transcribe(args)?
                 "serve" => {
-                    if args.len() < 2 || args.len() > 3 || (args.len() == 3 && args[2] != "--trim") {
-                        fail GpuError { message: "usage: whisper_blood serve MODEL [--trim]" }
+                    if args.len() < 2 { fail GpuError { message: "usage: whisper_blood serve MODEL [--trim] [--lang CODE] [--translate]" } }
+                    let trim = false
+                    let lang_arg: str = ""
+                    let translate = false
+                    let si: u64 = 2
+                    while si < args.len() {
+                        let a = args[si]
+                        if a == "--trim" {
+                            trim = true
+                        } else if a == "--translate" {
+                            translate = true
+                        } else if a == "--lang" {
+                            if si + 1 >= args.len() { fail GpuError { message: "--lang needs a language code (e.g. de, en, auto)" } }
+                            si += 1
+                            lang_arg = args[si].clone()
+                        } else {
+                            fail GpuError { message: "usage: whisper_blood serve MODEL [--trim] [--lang CODE] [--translate]" }
+                        }
+                        si += 1
                     }
-                    serve(args[1], args.len() == 3)?
+                    serve(args[1], trim, lang_arg, translate)?
                 }
                 _ => fail GpuError { message: USAGE }
             }
@@ -145,12 +191,13 @@ priv fn plan(mel: Mel, trim: bool) -> Vec<Chunk> {
     if trim { plan_chunks(mel.energy, 1200, 2000, true) } else { plan_chunks(mel.energy, 2000, 3000, false) }
 }
 
-/// `serve MODEL [--trim]`: one WAV path per line on stdin, one `ok<TAB>text` or `err<TAB>message` line on
-/// stdout each. The model, the pipelines, and the caches stay loaded between requests.
-priv fn serve(path: str, trim: bool) needs { GpuSys, std.sys.Stdio } fails { GpuError } {
+/// `serve MODEL [--trim] [--lang CODE] [--translate]`: one WAV path per line on stdin, one `ok<TAB>text`
+/// or `err<TAB>message` line on stdout each. The model, the pipelines, and the caches stay loaded between requests.
+priv fn serve(path: str, trim: bool, lang_arg: str, translate: bool) needs { GpuSys, std.sys.Stdio } fails { GpuError } {
     let g = Gpu.open()?
     let l = Lanes.probe(g)?
     let m = open_model(g, path)?
+    let opts = resolve_opts(m, lang_arg, translate)?
     let en = Encoder.open(g, m, l, 4)?
     let dc = Decoder.open_batch(g, m, l, en, MAX_BATCH)?
     let input = std.io.StdinLineReader.new(std.io.Options {})
@@ -169,7 +216,7 @@ priv fn serve(path: str, trim: bool) needs { GpuSys, std.sys.Stdio } fails { Gpu
                 }
             }
             w.buf.release()
-            let tr = run_chunks(g, m, mel, en, dc, plan(mel, trim))?
+            let tr = run_chunks(g, m, mel, en, dc, plan(mel, trim), opts)?
             for b in std.bytes.of_str("ok\t") { reply.push(b) }
             for b in text_out(m.vocab, tr) { reply.push(if b == 10u8 { 32u8 } else { b }) }
             // Not freed when run_chunks fails: other windows of the batch may still be reading it.

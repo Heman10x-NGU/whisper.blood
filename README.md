@@ -73,6 +73,13 @@ ffmpeg -i talk.mp3 -ar 16000 -ac 1 -c:a pcm_s16le talk.wav
 ./whisper_blood transcribe models/ggml-base.en.bin talk.wav --srt     # or --json, --stats, --lanes N
 ```
 
+Multilingual 80-mel models (`ggml-base.bin`, `ggml-small.bin`, `ggml-medium.bin`, `n_vocab = 51865`) are also supported with automatic language detection, `--lang CODE` (99 ISO 639-1 codes), and `--translate`:
+
+```sh
+./whisper_blood transcribe models/ggml-small.bin talk.wav              # auto-detect language
+./whisper_blood transcribe models/ggml-small.bin talk.wav --lang de    # force German (or --chunks, --translate)
+```
+
 ---
 
 ## v2: chunks, trim, and serve
@@ -209,7 +216,7 @@ bash tests/py.sh bench/run_bench.py --quick
 
 ## Current limits
 
-v2 supports English-only `base.en` and `small.en` (FP16 weights, greedy decoding, 16 kHz mono WAV, 1 to 8 lanes default or up to 32 chained chunks with `--chunks`/`--trim`, plus local `serve` mode on Apple Silicon Metal). No multilingual models, quantized weights, beam search, word timestamps, live mic streaming, or HTTP server yet. See [docs/NOTES.md](docs/NOTES.md) for M4 Metal profiling numbers and numerical precision notes.
+v2 supports English-only (`base.en`, `small.en`, `medium.en`) and 80-mel multilingual (`base`, `small`, `medium`) FP16 weights (greedy decoding, 16 kHz mono WAV, 1 to 8 lanes default or up to 32 chained chunks with `--chunks`/`--trim`, plus local `serve` mode on Apple Silicon Metal). No 128-mel `large-v3-turbo`, quantized weights, beam search, word timestamps, live mic streaming, or HTTP server yet. See [docs/NOTES.md](docs/NOTES.md) for M4 Metal profiling numbers and numerical precision notes.
 
 ## Contributing
 

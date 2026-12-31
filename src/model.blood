@@ -4,7 +4,6 @@
 namespace wb
 
 priv const MAGIC: u32 = 0x67676d6c
-priv const ENGLISH_VOCAB: u32 = 51864
 priv const HEAD_MAX: u64 = 4194304
 priv const FILTERS_AT: u64 = 56
 priv const N_FFT: u32 = 201
@@ -73,10 +72,9 @@ priv fn need(head: [u8], file_len: u64, at: u64, n: u64, what: str) fails { GpuE
 }
 
 priv fn check_config(h: [u32]) -> Config fails { GpuError } {
-    if h[0] == ENGLISH_VOCAB + 1 {
-        fail GpuError { message: "multilingual models are not supported (n_vocab ${h[0]}): use an English-only .en model" }
+    if h[0] != ENGLISH_VOCAB && h[0] != MULTI_VOCAB {
+        fail GpuError { message: "unsupported model: n_vocab ${h[0]}, expected $ENGLISH_VOCAB (English) or $MULTI_VOCAB (multilingual)" }
     }
-    if h[0] != ENGLISH_VOCAB { fail GpuError { message: "unsupported model: n_vocab ${h[0]}, expected $ENGLISH_VOCAB" } }
     let d = h[2]
     let heads = h[3]
     if heads == 0 || heads > 32 || d != 64 * heads { fail GpuError { message: "unsupported model: width $d with $heads heads" } }
@@ -276,7 +274,12 @@ pub fn Model.open(g: Gpu, path: str) -> Model needs { GpuSys } fails { GpuError 
         let dims = spec(cfg, t.name, mut ty)
         let same = dims.len() == t.dims.len()
         if same { for i in 0u64..dims.len() { if dims[i] != t.dims[i] { same = false } } }
-        if !same { fail GpuError { message: "tensor ${t.name} has the wrong shape" } }
+        if !same {
+            if t.name == "decoder.token_embedding.weight" && cfg.n_vocab == MULTI_VOCAB {
+                fail GpuError { message: "tensor ${t.name} has the wrong shape for a multilingual model (expected ${dims[1]} vocab rows)" }
+            }
+            fail GpuError { message: "tensor ${t.name} has the wrong shape" }
+        }
         if t.ty != ty { fail GpuError { message: "tensor ${t.name} has type ${t.ty}, expected type $ty" } }
     }
 
@@ -290,8 +293,12 @@ pub fn Model.open(g: Gpu, path: str) -> Model needs { GpuSys } fails { GpuError 
         let row_len = if t.dims.len() == 1 || t.dims[0] == 1 { t.bytes / esize } else { t.bytes / esize / t.dims[t.dims.len() - 1] }
         let n_rows = t.bytes / esize / row_len
         let row_bytes = if conv1 { CONV1_ROW_BYTES.to_u64() } else { row_len * esize }
+        let is_embed = t.name == "decoder.token_embedding.weight"
+        // Pad token_embedding rows to a multiple of 8 in GPU memory so mm_dec 8x8 tile loads stay in bounds
+        // for multilingual models (51865 -> 51872); Metal buffers start zeroed.
+        let alloc_rows = if is_embed { (n_rows + 7) / 8 * 8 } else { n_rows }
         index.push(Entry { name: t.name.clone(), ty: t.ty, off: off, row_len: row_len, n_rows: n_rows, row_bytes: row_bytes })
-        cursor = off + n_rows * row_bytes
+        cursor = off + alloc_rows * row_bytes
     }
     let filters = align256(cursor)
     index.push(Entry { name: "mel_filters", ty: 0, off: filters, row_len: N_FFT.to_u64(), n_rows: cfg.n_mels.to_u64(), row_bytes: N_FFT.to_u64() * 4 })

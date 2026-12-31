@@ -15,7 +15,7 @@ pub struct Lane { pub id: u32, pub seek: u32, pub end: u32, pub segments: Vec<Se
 pub struct LaneTimes { pub encode_ns: u64, pub decode_ns: u64, pub rounds: u32 }
 
 /// The result of a whole file.
-pub struct Transcript { pub windows: Vec<Window>, pub lanes: Vec<Lane>, pub times: LaneTimes }
+pub struct Transcript { pub windows: Vec<Window>, pub lanes: Vec<Lane>, pub times: LaneTimes, pub lang: str }
 
 /// Cut points: 0, one cut near each even split at the quietest 200 ms within 5 s, and the end.
 /// `energy` holds the integer energy of each whole 160-sample frame.
@@ -46,16 +46,16 @@ pub fn plan_cuts(energy: [u64], max_lanes: u32) -> Vec<u32> {
     cuts
 }
 
-priv fn text_of(t: [u32], a: u64, b: u64) -> Vec<u32> {
+priv fn text_of(tk: Tokens, t: [u32], a: u64, b: u64) -> Vec<u32> {
     let out: Vec<u32> = []
     for i in a..b {
-        if t[i] < EOT { out.push(t[i]) }
+        if t[i] < tk.eot { out.push(t[i]) }
     }
     out
 }
 
 /// OpenAI's seek rule: appends the window's segments to the lane and moves its seek.
-pub fn apply_window(mut lane: Lane, size: u32, tokens: [u32], avg: f32, no_speech: f32) {
+pub fn apply_window(tk: Tokens, mut lane: Lane, size: u32, tokens: [u32], avg: f32, no_speech: f32) {
     let t0 = lane.seek
     if no_speech > 0.6 && avg < -1.0 {
         lane.seek = lane.seek + size
@@ -63,48 +63,49 @@ pub fn apply_window(mut lane: Lane, size: u32, tokens: [u32], avg: f32, no_speec
     }
     let n = tokens.len()
     // 0 or 1 tokens: no pair of tokens to look at, and no `n - 2` to compute.
-    let single_end = n >= 2 && tokens[n - 2] < TS_BEGIN && tokens[n - 1] >= TS_BEGIN
+    let single_end = n >= 2 && tokens[n - 2] < tk.ts_begin && tokens[n - 1] >= tk.ts_begin
     let ends: Vec<u64> = []
     for i in 1u64..n {
-        if tokens[i] >= TS_BEGIN && tokens[i - 1] >= TS_BEGIN { ends.push(i) }
+        if tokens[i] >= tk.ts_begin && tokens[i - 1] >= tk.ts_begin { ends.push(i) }
     }
     if ends.len() > 0 {
         if single_end { ends.push(n) }
         let a: u64 = 0
         for b in ends {
-            let start = t0 + (tokens[a] - TS_BEGIN) * 2
-            let end = t0 + (tokens[b - 1] - TS_BEGIN) * 2
-            lane.segments.push(Segment { start: start, end: end, tokens: text_of(tokens, a, b) })
+            let start = t0 + (tokens[a] - tk.ts_begin) * 2
+            let end = t0 + (tokens[b - 1] - tk.ts_begin) * 2
+            lane.segments.push(Segment { start: start, end: end, tokens: text_of(tk, tokens, a, b) })
             a = b
         }
         if single_end {
             lane.seek = lane.seek + size
         } else {
-            let step = (tokens[a - 1] - TS_BEGIN) * 2
+            let step = (tokens[a - 1] - tk.ts_begin) * 2
             lane.seek = lane.seek + if step < 1 { 1u32 } else { step }
         }
     } else {
         let last: Option<u32> = .None
         for x in tokens {
-            if x >= TS_BEGIN { last = .Some(x) }
+            if x >= tk.ts_begin { last = .Some(x) }
         }
         let dur = match last {
-            .Some(x) => if x != TS_BEGIN { (x - TS_BEGIN) * 2 } else { size }
+            .Some(x) => if x != tk.ts_begin { (x - tk.ts_begin) * 2 } else { size }
             .None => size
         }
-        lane.segments.push(Segment { start: t0, end: t0 + dur, tokens: text_of(tokens, 0, n) })
+        lane.segments.push(Segment { start: t0, end: t0 + dur, tokens: text_of(tk, tokens, 0, n) })
         lane.seek = lane.seek + size
     }
 }
 
 /// Runs every lane to its end. Slot i holds lane i, so the encoder needs `cuts.len() - 1` slots.
-pub fn run_lanes(g: Gpu, m: Model, mel: Mel, en: Encoder, dc: Decoder, cuts: [u32]) -> Transcript needs { GpuSys } fails { GpuError } {
+pub fn run_lanes(g: Gpu, m: Model, mel: Mel, en: Encoder, dc: Decoder, cuts: [u32], opts: DecodeOpts) -> Transcript needs { GpuSys } fails { GpuError } {
     let lanes: Vec<Lane> = []
     for i in 0u64..(cuts.len() - 1) {
         lanes.push(Lane { id: i.to_u32(), seek: cuts[i], end: cuts[i + 1], segments: [] })
     }
     let windows: Vec<Window> = []
     let times = LaneTimes { encode_ns: 0, decode_ns: 0, rounds: 0 }
+    let active_opts = opts
     while true {
         let live: Vec<u64> = []
         let spans: Vec<u32> = []
@@ -124,8 +125,11 @@ pub fn run_lanes(g: Gpu, m: Model, mel: Mel, en: Encoder, dc: Decoder, cuts: [u3
             let _span = en.run(g, m, mel, lanes[live[j]].seek, spans[j], slots[j])?
         }
         let t1 = std.perf.now_ns()
+        if dc.tk.multilingual && active_opts.lang == 0 {
+            active_opts = DecodeOpts { lang: dc.detect_language(g, m, slots[0], 1500u32)?, translate: active_opts.translate }
+        }
         let steps: Vec<u64> = []
-        let res = dc.greedy(g, m, slots, mut steps)?
+        let res = dc.greedy_with(g, m, slots, active_opts, mut steps)?
         let t2 = std.perf.now_ns()
         times.encode_ns = times.encode_ns + (t1 - t0)
         times.decode_ns = times.decode_ns + (t2 - t1)
@@ -134,8 +138,9 @@ pub fn run_lanes(g: Gpu, m: Model, mel: Mel, en: Encoder, dc: Decoder, cuts: [u3
             let i = live[j]
             let r = res[j]
             windows.push(Window { lane: lanes[i].id, first_frame: lanes[i].seek, n_frames: spans[j], tokens: r.tokens.clone(), avg_logprob: r.avg_logprob, no_speech: r.no_speech, hit_limit: r.hit_limit })
-            apply_window(mut lanes[i], spans[j], r.tokens, r.avg_logprob, r.no_speech)
+            apply_window(dc.tk, mut lanes[i], spans[j], r.tokens, r.avg_logprob, r.no_speech)
         }
     }
-    Transcript { windows: windows, lanes: lanes, times: times }
+    let detected = if dc.tk.multilingual && active_opts.lang != 0 { lang_code(dc.tk, active_opts.lang) } else { "" }
+    Transcript { windows: windows, lanes: lanes, times: times, lang: detected }
 }
