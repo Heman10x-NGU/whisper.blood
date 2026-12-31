@@ -43,7 +43,9 @@ Unmodified `whisper.cpp` weights · **453 KB** binary · **24 min of speech in 3
 
 ## Quick start
 
-Requires an Apple Silicon Mac (tested on M4) on macOS 15+, Xcode Command Line Tools, and [Blood `0.0.22`](https://github.com/anomalyco/blood/releases/tag/v0.0.22).
+For NVIDIA GPUs on Linux, see the [experimental CUDA build](docs/LINUX-CUDA.md).
+
+The Metal build requires an Apple Silicon Mac (tested on M4) on macOS 15+, Xcode Command Line Tools, and [Blood `0.0.22`](https://github.com/anomalyco/blood/releases/tag/v0.0.22).
 
 ```sh
 # 1. Install Blood 0.0.22

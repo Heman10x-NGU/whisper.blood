@@ -6,6 +6,10 @@ Package {
     test_caps: [.Env, .Fs, .Stdio]
     ffi: Ffi {
         symbols: ["wb_*"]
+        linux: Link {
+            lib_dirs: ["."]
+            libs: ["wb_cuda"]
+        }
         macos: Link {
             c_sources: ["metal_bridge.m"]
             include_dirs: ["."]

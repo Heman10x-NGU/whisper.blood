@@ -4,6 +4,7 @@ build/
 *.o
 *.a
 *.dylib
+/src/libwb_cuda.so
 *.metallib
 /whisper_blood
 /gate0_run
