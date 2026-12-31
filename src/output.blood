@@ -104,5 +104,6 @@ pub fn json_out(tr: Transcript, rt: RunTimes) -> Vec<u8> {
 
 /// The --stats lines for standard error.
 pub fn stats_text(tr: Transcript, rt: RunTimes) -> str {
-    "load ${ms3(rt.load_ns)} ms, mel ${ms3(rt.mel_ns)} ms, encode ${ms3(rt.encode_ns)} ms, decode ${ms3(rt.decode_ns)} ms, total ${ms3(rt.total_ns)} ms, ${tr.lanes.len()} lanes, ${tr.windows.len()} windows, ${tr.times.rounds} rounds"
+    let base = "load ${ms3(rt.load_ns)} ms, mel ${ms3(rt.mel_ns)} ms, encode ${ms3(rt.encode_ns)} ms, decode ${ms3(rt.decode_ns)} ms, total ${ms3(rt.total_ns)} ms, ${tr.lanes.len()} lanes, ${tr.windows.len()} windows, ${tr.times.rounds} rounds"
+    if tr.lang != "" { "$base, lang ${tr.lang}" } else { base }
 }

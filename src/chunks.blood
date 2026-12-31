@@ -40,7 +40,7 @@ pub fn plan_chunks(energy: [u64], lo: u64, hi: u64, trim: bool) -> Vec<Chunk> {
 }
 
 /// Runs every chunk, longest first in batches of up to `en.n_slots`. One lane and one segment per chunk.
-pub fn run_chunks(g: Gpu, m: Model, mel: Mel, en: Encoder, dc: Decoder, chunks: [Chunk]) -> Transcript needs { GpuSys } fails { GpuError } {
+pub fn run_chunks(g: Gpu, m: Model, mel: Mel, en: Encoder, dc: Decoder, chunks: [Chunk], opts: DecodeOpts) -> Transcript needs { GpuSys } fails { GpuError } {
     let order: Vec<u64> = []
     for want in 0u32..3001 {
         for i in 0u64..chunks.len() { if chunks[i].n == 3000 - want { order.push(i) } }
@@ -49,6 +49,7 @@ pub fn run_chunks(g: Gpu, m: Model, mel: Mel, en: Encoder, dc: Decoder, chunks: 
     for _c in chunks { texts.push([]) }
     let windows: Vec<Window> = []
     let times = LaneTimes { encode_ns: 0, decode_ns: 0, rounds: 0 }
+    let active_opts = opts
     let at: u64 = 0
     while at < order.len() {
         let k = if order.len() - at < en.n_slots.to_u64() { order.len() - at } else { en.n_slots.to_u64() }
@@ -66,7 +67,10 @@ pub fn run_chunks(g: Gpu, m: Model, mel: Mel, en: Encoder, dc: Decoder, chunks: 
         }
         for e in encs { let _span = e.wait()? }
         let t1 = std.perf.now_ns()
-        let res = dc.chain(g, m, slots, ctx)?
+        if dc.tk.multilingual && active_opts.lang == 0 {
+            active_opts = DecodeOpts { lang: dc.detect_language(g, m, slots[0], ctx[0])?, translate: active_opts.translate }
+        }
+        let res = dc.chain_with(g, m, slots, ctx, active_opts)?
         let t2 = std.perf.now_ns()
         times.encode_ns = times.encode_ns + (t1 - t0)
         times.decode_ns = times.decode_ns + (t2 - t1)
@@ -84,5 +88,6 @@ pub fn run_chunks(g: Gpu, m: Model, mel: Mel, en: Encoder, dc: Decoder, chunks: 
         let c = chunks[i]
         lanes.push(Lane { id: i.to_u32(), seek: c.first + c.n, end: c.first + c.n, segments: [Segment { start: c.first, end: c.first + c.n, tokens: texts[i].clone() }] })
     }
-    Transcript { windows: windows, lanes: lanes, times: times }
+    let detected = if dc.tk.multilingual && active_opts.lang != 0 { lang_code(dc.tk, active_opts.lang) } else { "" }
+    Transcript { windows: windows, lanes: lanes, times: times, lang: detected }
 }

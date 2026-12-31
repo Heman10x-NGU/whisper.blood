@@ -182,11 +182,11 @@ kernel void embed_slot(device const uint *token [[buffer(0)]], device const uint
   b[ulong(r) * p.n_embd + c] = positions[ulong(pos[r]) * p.n_embd + c];
 }
 
-// Greedy choice without timestamps: the best unmasked ID below TEXT_END (text and the end token).
+// Greedy choice without timestamps: the best unmasked ID up to and including eot (text and the end token).
 // On the first step a blank and the end token are not allowed either. Writes token[slot] for the
 // next step and log[slot] for the CPU.
-constant uint TEXT_END = 50257, BLANK = 220, END = 50256;
-struct PickTextParams { uint n_vocab, n_rows, first, pad; };
+constant uint BLANK = 220;
+struct PickTextParams { uint n_vocab, n_rows, first, eot; };
 kernel void pick_text(device const float *logits [[buffer(0)]], device const uint *mask [[buffer(1)]],
                       device uint *token [[buffer(2)]], device PickOut *log [[buffer(3)]],
                       constant PickTextParams &p [[buffer(4)]], device const uint *slot [[buffer(5)]],
@@ -197,17 +197,18 @@ kernel void pick_text(device const float *logits [[buffer(0)]], device const uin
   threadgroup uint ti[32];
   if (row >= p.n_rows) return;
   device const float *x = logits + ulong(row) * p.n_vocab;
+  const uint text_end = p.eot + 1;
   float mt = NEG;
   uint it = 0xffffffffu;
-  for (uint v = tid; v < TEXT_END; v += nt) {
+  for (uint v = tid; v < text_end; v += nt) {
     const float z = x[v];
-    if (z <= mt || ((mask[v / 32] >> (v % 32)) & 1u) || (p.first && (v == BLANK || v == END))) continue;
+    if (z <= mt || ((mask[v / 32] >> (v % 32)) & 1u) || (p.first && (v == BLANK || v == p.eot))) continue;
     mt = z;
     it = v;
   }
   best_of(mt, it, tv, ti, sg, ns, l);
   float s = 0.0f;
-  for (uint v = tid; v < TEXT_END; v += nt) s += ((mask[v / 32] >> (v % 32)) & 1u) ? 0.0f : exp(x[v] - mt);
+  for (uint v = tid; v < text_end; v += nt) s += ((mask[v / 32] >> (v % 32)) & 1u) ? 0.0f : exp(x[v] - mt);
   s = sum_of(s, tv, sg, ns, l);
   if (tid == 0) {
     token[slot[row]] = it;

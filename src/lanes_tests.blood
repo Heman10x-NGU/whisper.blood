@@ -14,7 +14,7 @@ priv fn seg_is(s: Segment, start: u32, end: u32, tokens: [u32]) -> bool {
 
 priv fn after(tokens: [u32], no_speech: f32, avg: f32) -> Lane {
     let l = lane_at(100)
-    apply_window(mut l, 1100, tokens, avg, no_speech)
+    apply_window(tokens_for(ENGLISH_VOCAB), mut l, 1100, tokens, avg, no_speech)
     l
 }
 
@@ -82,4 +82,14 @@ test "cuts: short audio is one lane, long audio cuts at the quietest frame" {
     assert d.len() == 3 && d[1] == 3210 && d[2] == 6000
     let one = plan_cuts(e, 1)
     assert one.len() == 2 && one[1] == 6000
+}
+
+test "multilingual apply_window uses shifted timestamp base 50364" {
+    let tk = tokens_for(MULTI_VOCAB)
+    let l = lane_at(100)
+    apply_window(tk, mut l, 1100, [50364, 843, 50401, 50401, 523, 50451], -0.2, 0.1)
+    assert l.seek == 1200
+    assert l.segments.len() == 2
+    assert seg_is(l.segments[0], 100, 174, [843])
+    assert seg_is(l.segments[1], 174, 274, [523])
 }

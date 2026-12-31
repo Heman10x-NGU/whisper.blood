@@ -5,7 +5,7 @@ namespace wb
 pub const MAX_ROWS: u32 = 8
 /// Rows of a chained batch.
 pub const MAX_BATCH: u32 = 32
-/// Self-attention cache length: a window samples at most 224 tokens after the start token.
+/// Self-attention cache length: a window samples at most 224 tokens after the prompt prefix (up to 4).
 pub const SELF_CAP: u32 = 256
 priv const CROSS_CAP: u32 = 1500
 priv const SELF_THREADS: u32 = 128
@@ -18,10 +18,22 @@ pub struct Row { pub slot: u32, pub token: u32, pub pos: u32, pub ranges: [u32; 
 @derive(Copy)
 pub struct Pick { pub token: u32, pub logprob: f32, pub no_speech: f32 }
 
+/// Language and task options for multilingual models (ignored on English-only `.en` models).
+@derive(Copy)
+pub struct DecodeOpts {
+    /// Language token ID (`50259..50357`), or `0` to auto-detect on multilingual models.
+    pub lang: u32
+    /// When true on multilingual models, decode with `<|translate|>` instead of `<|transcribe|>`.
+    pub translate: bool
+}
+
+pub fn default_opts() -> DecodeOpts { DecodeOpts { lang: 0, translate: false } }
+
 pub struct Decoder {
     pub cfg: Config
+    pub tk: Tokens
     pub n_slots: u32
-    /// Logits [rows of the last step][51864].
+    /// Logits [rows of the last step][n_vocab].
     pub logits: Buf
     priv kc: Buf
     priv vc: Buf
@@ -61,6 +73,7 @@ pub fn Decoder.open(g: Gpu, m: Model, l: Lanes, en: Encoder) -> Decoder needs { 
 /// The same with room for `batch` rows, a multiple of 8 up to MAX_BATCH. `chain` needs MAX_BATCH.
 pub fn Decoder.open_batch(g: Gpu, m: Model, l: Lanes, en: Encoder, batch: u32) -> Decoder needs { GpuSys } fails { GpuError } {
     let c = m.cfg
+    let tk = tokens_for(c.n_vocab)
     let rows = batch.to_u64()
     let d = c.d.to_u64()
     let self_stride = c.n_text_layer.to_u64() * c.n_head.to_u64() * SELF_CAP.to_u64() * 64
@@ -70,13 +83,14 @@ pub fn Decoder.open_batch(g: Gpu, m: Model, l: Lanes, en: Encoder, batch: u32) -
     let fb = g.buffer(rows * 4)?
     fb.write(0, full)?
     let mask = g.buffer(MASK_WORDS.to_u64() * 4)?
-    mask.write(0, suppress_mask())?
+    mask.write(0, suppress_mask(tk))?
     let text = g.buffer(MASK_WORDS.to_u64() * 4)?
-    text.write(0, text_mask())?
+    text.write(0, text_mask(tk))?
     Decoder {
         cfg: c,
+        tk: tk,
         n_slots: en.n_slots,
-        logits: g.buffer(rows * N_VOCAB.to_u64() * 4)?,
+        logits: g.buffer(rows * tk.n_vocab.to_u64() * 4)?,
         kc: en.kc,
         vc: en.vc,
         cross_stride: en.slot_stride,
@@ -167,7 +181,7 @@ pub fn Decoder.step(dc: Decoder, g: Gpu, m: Model, rows: [Row], want_no_speech: 
     let lb: Vec<u8> = []
     let rb: Vec<u8> = []
     for r in rows {
-        if r.slot >= dc.n_slots || r.pos >= SELF_CAP || r.token >= N_VOCAB {
+        if r.slot >= dc.n_slots || r.pos >= SELF_CAP || r.token >= dc.tk.n_vocab {
             fail GpuError { message: "bad decoder row: slot ${r.slot}, token ${r.token}, position ${r.pos}" }
         }
         tb.push_u32_le(r.token)
@@ -190,9 +204,9 @@ pub fn Decoder.step(dc: Decoder, g: Gpu, m: Model, rows: [Row], want_no_speech: 
     dc.ops.enc_add_ln(e, z(dc.a), z(dc.b), w, m.dec[0].self_attn.ln, z(dc.h), z(dc.y), b, d, b)?
     e.barrier()?
     dc.layers(e, m, b, z(dc.slots), z(dc.pos), z(dc.lens), z(dc.full))?
-    dc.mm.enc(e, w, m.embed, z(dc.y), z(dc.logits), b, false)?
+    dc.mm.enc_logits(e, w, m.embed, z(dc.y), z(dc.logits), b)?
     e.barrier()?
-    dc.ops.enc_pick(e, z(dc.logits), z(dc.ranges), z(dc.mask), z(dc.out), N_VOCAB, b, want_no_speech)?
+    dc.ops.enc_pick(e, z(dc.logits), z(dc.ranges), z(dc.mask), z(dc.out), dc.tk.n_vocab, b, want_no_speech, dc.tk.no_speech)?
     e.submit()?
     let _span = e.wait()?
     let raw: Vec<u8> = Vec.filled(n * 16, 0u8)
@@ -208,14 +222,85 @@ pub fn Decoder.step(dc: Decoder, g: Gpu, m: Model, rows: [Row], want_no_speech: 
     picks
 }
 
+/// Detects the spoken language token ID (`50259..50357`) from an encoded slot with `ctx` cross frames.
+/// Runs one SOT decoder step and picks the argmax over the 99 language logits.
+pub fn Decoder.detect_language(dc: Decoder, g: Gpu, m: Model, slot: u32, ctx: u32) -> u32 needs { GpuSys } fails { GpuError } {
+    let tk = dc.tk
+    if !tk.multilingual { return 0u32 }
+    if slot >= dc.n_slots || ctx == 0 || ctx > CROSS_CAP {
+        fail GpuError { message: "detect_language: invalid slot $slot (max ${dc.n_slots}) or ctx $ctx (1 to $CROSS_CAP)" }
+    }
+    let tb: Vec<u8> = []; tb.push_u32_le(tk.sot)
+    let pb: Vec<u8> = []; pb.push_u32_le(0u32)
+    let sb: Vec<u8> = []; sb.push_u32_le(slot)
+    let lb: Vec<u8> = []; lb.push_u32_le(1u32)
+    let cb: Vec<u8> = []; cb.push_u32_le(ctx)
+    dc.tok.write(0, tb)?
+    dc.pos.write(0, pb)?
+    dc.slots.write(0, sb)?
+    dc.lens.write(0, lb)?
+    let cbuf = g.buffer(4)?
+    cbuf.write(0, cb)?
+    let w = m.weights
+    let d = dc.cfg.d
+    let e = g.begin()?
+    dc.ops.enc_embed(e, z(dc.tok), z(dc.pos), w, m.embed, m.dec_pos, z(dc.a), z(dc.b), 1u32)?
+    e.barrier()?
+    dc.ops.enc_add_ln(e, z(dc.a), z(dc.b), w, m.dec[0].self_attn.ln, z(dc.h), z(dc.y), 1u32, d, 1u32)?
+    e.barrier()?
+    dc.layers(e, m, 1u32, z(dc.slots), z(dc.pos), z(dc.lens), z(cbuf))?
+    dc.mm.enc_logits(e, w, m.embed, z(dc.y), z(dc.logits), 1u32)?
+    e.submit()?
+    let _span = e.wait()?
+    cbuf.release()
+    let raw: Vec<u8> = Vec.filled(tk.n_langs.to_u64() * 4, 0u8)
+    dc.logits.read(tk.lang_begin.to_u64() * 4, mut raw)?
+    let best_i: u32 = 0
+    let best_v: f32 = std.f32.from_bits(std.bytes.load_u32_le(raw, 0))
+    for i in 1u32..tk.n_langs {
+        let v = std.f32.from_bits(std.bytes.load_u32_le(raw, i.to_u64() * 4))
+        if v > best_v {
+            best_v = v
+            best_i = i
+        }
+    }
+    tk.lang_begin + best_i
+}
+
 /// The greedy result of one window.
 pub struct Decoded { pub tokens: Vec<u32>, pub avg_logprob: f32, pub no_speech: f32, pub hit_limit: bool }
 
-/// Greedy decoding of every slot in `slots` together, each from the start token, until each row
+/// Builds the prompt prefix for timestamped (`greedy`) or non-timestamped (`chain`) decoding.
+priv fn build_prefix(tk: Tokens, opts: DecodeOpts, no_timestamps: bool) -> Vec<u32> {
+    let p: Vec<u32> = [tk.sot]
+    if tk.multilingual {
+        let lang = if opts.lang != 0 { opts.lang } else { tk.lang_begin }
+        p.push(lang)
+        p.push(if opts.translate { tk.translate } else { tk.transcribe })
+    }
+    if no_timestamps { p.push(tk.no_timestamps) }
+    p
+}
+
+/// Greedy decoding of every slot in `slots` together, each from the prompt prefix, until each row
 /// samples the end token or 224 tokens. Results follow the order of `slots`. `step_ns` gets the
 /// wall time of each step in which every row was still active.
 pub fn Decoder.greedy(dc: Decoder, g: Gpu, m: Model, slots: [u32], mut step_ns: Vec<u64>) -> Vec<Decoded> needs { GpuSys } fails { GpuError } {
+    dc.greedy_with(g, m, slots, default_opts(), mut step_ns)?
+}
+
+pub fn Decoder.greedy_with(dc: Decoder, g: Gpu, m: Model, slots: [u32], opts: DecodeOpts, mut step_ns: Vec<u64>) -> Vec<Decoded> needs { GpuSys } fails { GpuError } {
     let n = slots.len()
+    if n == 0 || n > MAX_ROWS.to_u64() { fail GpuError { message: "greedy with $n rows, 1 to $MAX_ROWS allowed" } }
+    for s in slots { if s >= dc.n_slots { fail GpuError { message: "greedy: slot $s out of bounds (max ${dc.n_slots})" } } }
+    let tk = dc.tk
+    let resolved = if tk.multilingual && opts.lang == 0 {
+        DecodeOpts { lang: dc.detect_language(g, m, slots[0], CROSS_CAP)?, translate: opts.translate }
+    } else {
+        opts
+    }
+    let prefix = build_prefix(tk, resolved, false)
+    let p_len = prefix.len().to_u32()
     let toks: Vec<Vec<u32>> = []
     let sums: Vec<f64> = []
     let ns: Vec<f32> = []
@@ -234,8 +319,9 @@ pub fn Decoder.greedy(dc: Decoder, g: Gpu, m: Model, slots: [u32], mut step_ns: 
         for i in 0u64..n {
             if done[i] { continue }
             let t = toks[i]
-            let last = if t.len() == 0 { SOT } else { t[t.len() - 1] }
-            rows.push(Row { slot: slots[i], token: last, pos: step, ranges: next_ranges(t) })
+            let tok_in = if step < p_len { prefix[step.to_u64()] } else { t[t.len() - 1] }
+            let rng = if step + 1 < p_len { [0u32, 0u32, tk.ts_begin, tk.ts_begin + 51] } else { next_ranges(tk, t) }
+            rows.push(Row { slot: slots[i], token: tok_in, pos: step, ranges: rng })
             which.push(i)
         }
         let t0 = std.perf.now_ns()
@@ -246,8 +332,9 @@ pub fn Decoder.greedy(dc: Decoder, g: Gpu, m: Model, slots: [u32], mut step_ns: 
             let i = which[j]
             let p = picks[j]
             if step == 0 { ns[i] = p.no_speech }
+            if step + 1 < p_len { continue }
             sums[i] = sums[i] + p.logprob.to_f64()
-            if p.token == EOT {
+            if p.token == tk.eot {
                 done[i] = true
                 active -= 1
             } else {
@@ -280,9 +367,27 @@ priv struct Flight { enc: Enc, first: u32, n: u32, rows: Vec<u64> }
 /// frames. The GPU feeds each token to the next step, so the CPU never waits inside a chain. A
 /// row that ends keeps running until its last command buffer; those tokens are dropped.
 pub fn Decoder.chain(dc: Decoder, g: Gpu, m: Model, slots: [u32], ctx: [u32]) -> Vec<Decoded> needs { GpuSys } fails { GpuError } {
+    dc.chain_with(g, m, slots, ctx, default_opts())?
+}
+
+pub fn Decoder.chain_with(dc: Decoder, g: Gpu, m: Model, slots: [u32], ctx: [u32], opts: DecodeOpts) -> Vec<Decoded> needs { GpuSys } fails { GpuError } {
+    let tk = dc.tk
     let n = slots.len()
     if n == 0 || n > MAX_BATCH.to_u64() { fail GpuError { message: "chain with $n rows, 1 to $MAX_BATCH allowed" } }
-    let steps = SAMPLE_LEN + 1
+    if ctx.len() != n { fail GpuError { message: "chain: ctx length ${ctx.len()} does not match slots length $n" } }
+    for i in 0u64..n {
+        if slots[i] >= dc.n_slots || ctx[i] == 0 || ctx[i] > CROSS_CAP {
+            fail GpuError { message: "chain: invalid slot ${slots[i]} or ctx ${ctx[i]}" }
+        }
+    }
+    let resolved = if tk.multilingual && opts.lang == 0 {
+        DecodeOpts { lang: dc.detect_language(g, m, slots[0], ctx[0])?, translate: opts.translate }
+    } else {
+        opts
+    }
+    let prefix = build_prefix(tk, resolved, true)
+    let p_len = prefix.len().to_u32()
+    let steps = SAMPLE_LEN + p_len - 1
     // Tables of one LINE per step: the position, and the self cache length after the step.
     let pt: Vec<u8> = []
     let lt: Vec<u8> = []
@@ -291,12 +396,12 @@ pub fn Decoder.chain(dc: Decoder, g: Gpu, m: Model, slots: [u32], ctx: [u32]) ->
     pos.write(0, pt)?
     let lens = g.buffer(lt.len())?
     lens.write(0, lt)?
-    let sot: Vec<u8> = []
-    let nts: Vec<u8> = []
-    for _r in 0u32..MAX_BATCH { sot.push_u32_le(SOT); nts.push_u32_le(NO_TIMESTAMPS) }
-    let start = g.buffer(2 * LINE)?
-    start.write(0, sot)?
-    start.write(LINE, nts)?
+    let start = g.buffer(p_len.to_u64() * LINE)?
+    for pi in 0u32..p_len {
+        let line_bytes: Vec<u8> = []
+        for _r in 0u32..MAX_BATCH { line_bytes.push_u32_le(prefix[pi.to_u64()]) }
+        start.write(pi.to_u64() * LINE, line_bytes)?
+    }
     let tok = g.buffer(LINE)?
     let log = g.buffer(steps.to_u64() * MAX_BATCH.to_u64() * 16)?
     let sring = g.buffer(RING * LINE)?
@@ -329,20 +434,23 @@ pub fn Decoder.chain(dc: Decoder, g: Gpu, m: Model, slots: [u32], ctx: [u32]) ->
             let e = g.begin()?
             for s in step..(step + k) {
                 let line = s.to_u64() * LINE
-                let input = if s == 0 { z(start) } else if s == 1 { At { buf: start, off: LINE } } else { z(tok) }
+                let input = if s < p_len { At { buf: start, off: s.to_u64() * LINE } } else { z(tok) }
                 dc.ops.enc_embed_slot(e, input, At { buf: pos, off: line }, sl, w, m.embed, m.dec_pos, z(dc.a), z(dc.b), b)?
                 e.barrier()?
                 dc.ops.enc_add_ln(e, z(dc.a), z(dc.b), w, m.dec[0].self_attn.ln, z(dc.h), z(dc.y), b, d, b)?
                 e.barrier()?
                 dc.layers(e, m, b, sl, At { buf: pos, off: line }, At { buf: lens, off: line }, At { buf: cring, off: at })?
-                dc.mm.enc(e, w, m.embed, z(dc.y), z(dc.logits), b, false)?
-                e.barrier()?
                 if s == 0 {
-                    dc.ops.enc_pick(e, z(dc.logits), z(dc.ranges), z(dc.mask), z(dc.out), N_VOCAB, b, true)?
-                } else {
-                    dc.ops.enc_pick_text(e, z(dc.logits), z(dc.text_mask), z(tok), At { buf: log, off: line * 4 }, sl, N_VOCAB, b, s == 1)?
+                    dc.mm.enc_logits(e, w, m.embed, z(dc.y), z(dc.logits), b)?
+                    e.barrier()?
+                    dc.ops.enc_pick(e, z(dc.logits), z(dc.ranges), z(dc.mask), z(dc.out), tk.n_vocab, b, true, tk.no_speech)?
+                    e.barrier()?
+                } else if s >= p_len - 1 {
+                    dc.mm.enc_logits(e, w, m.embed, z(dc.y), z(dc.logits), b)?
+                    e.barrier()?
+                    dc.ops.enc_pick_text(e, z(dc.logits), z(dc.text_mask), z(tok), At { buf: log, off: line * 4 }, sl, tk.n_vocab, b, s == p_len - 1, tk.eot)?
+                    e.barrier()?
                 }
-                e.barrier()?
             }
             e.submit()?
             flights.push(Flight { enc: e, first: step, n: k, rows: rows })
@@ -353,19 +461,21 @@ pub fn Decoder.chain(dc: Decoder, g: Gpu, m: Model, slots: [u32], ctx: [u32]) ->
         head += 1
         let _span = f.enc.wait()?
         for s in f.first..(f.first + f.n) {
-            let raw: Vec<u8> = Vec.filled(if s == 0 { f.rows.len() * 16 } else { LINE * 4 }, 0u8)
             if s == 0 {
+                let raw: Vec<u8> = Vec.filled(f.rows.len() * 16, 0u8)
                 dc.out.read(0, mut raw)?
                 for j in 0u64..f.rows.len() { ns[f.rows[j]] = std.f32.from_bits(std.bytes.load_u32_le(raw, 16 * j + 8)) }
                 continue
             }
+            if s < p_len - 1 { continue }
+            let raw: Vec<u8> = Vec.filled(LINE * 4, 0u8)
             log.read(s.to_u64() * LINE * 4, mut raw)?
             for i in f.rows {
                 if done[i] { continue }
                 let at = 16 * slots[i].to_u64()
                 let t = std.bytes.load_u32_le(raw, at)
                 sums[i] = sums[i] + std.f32.from_bits(std.bytes.load_u32_le(raw, at + 4)).to_f64()
-                if t == EOT { done[i] = true } else { toks[i].push(t) }
+                if t == tk.eot { done[i] = true } else { toks[i].push(t) }
             }
         }
     }

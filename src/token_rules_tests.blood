@@ -2,31 +2,33 @@ namespace wb
 
 priv fn same4(a: [u32; 4], b: [u32; 4]) -> bool { a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3] }
 
+priv fn en_tk() -> Tokens { tokens_for(ENGLISH_VOCAB) }
+
 test "nothing sampled: timestamps up to 1.00 s only" {
     let e: Vec<u32> = []
-    assert same4(next_ranges(e), [0, 0, 50363, 50414])
+    assert same4(next_ranges(en_tk(), e), [0, 0, 50363, 50414])
 }
 
 test "a lone timestamp, or one after a timestamp, must be followed by text" {
-    assert same4(next_ranges([50363]), [0, 50363, 0, 0])
-    assert same4(next_ranges([50363, 843, 50400, 50400]), [0, 50363, 0, 0])
+    assert same4(next_ranges(en_tk(), [50363]), [0, 50363, 0, 0])
+    assert same4(next_ranges(en_tk(), [50363, 843, 50400, 50400]), [0, 50363, 0, 0])
 }
 
 test "a timestamp after text allows the end token or a timestamp from itself on" {
-    assert same4(next_ranges([50363, 843, 50400]), [50256, 50363, 50400, 51864])
+    assert same4(next_ranges(en_tk(), [50363, 843, 50400]), [50256, 50363, 50400, 51864])
 }
 
 test "after text, timestamps start after the last one" {
-    assert same4(next_ranges([50363, 843]), [0, 50363, 50364, 51864])
-    assert same4(next_ranges([50363, 843, 50400, 50400, 11]), [0, 50363, 50401, 51864])
+    assert same4(next_ranges(en_tk(), [50363, 843]), [0, 50363, 50364, 51864])
+    assert same4(next_ranges(en_tk(), [50363, 843, 50400, 50400, 11]), [0, 50363, 50401, 51864])
 }
 
 test "after text with no timestamp, every timestamp is allowed" {
-    assert same4(next_ranges([843, 523]), [0, 50363, 50363, 51864])
+    assert same4(next_ranges(en_tk(), [843, 523]), [0, 50363, 50363, 51864])
 }
 
 test "the suppress mask has 91 bits and covers the special tokens" {
-    let m = suppress_mask()
+    let m = suppress_mask(en_tk())
     assert m.len() == 1621 * 4
     let count: u64 = 0
     for b in m { for k in 0u32..8 { if (b.to_u32() >> k) & 1 == 1 { count += 1 } } }
@@ -42,8 +44,8 @@ test "avg_logprob divides by the token count plus 1" {
 }
 
 test "the text mask frees only the two double-quote tokens" {
-    let a = suppress_mask()
-    let b = text_mask()
+    let a = suppress_mask(en_tk())
+    let b = text_mask(en_tk())
     let freed: u32 = 0
     for id in 0u32..N_VOCAB {
         let i = (id / 8).to_u64()
@@ -51,6 +53,45 @@ test "the text mask frees only the two double-quote tokens" {
         let now = (b[i].to_u32() >> (id % 8)) & 1u32
         if was != now {
             assert id == 1 || id == 366
+            freed += 1
+        }
+    }
+    assert freed == 2
+}
+
+test "multilingual token layout and language codes match OpenAI Whisper" {
+    let tk = tokens_for(MULTI_VOCAB)
+    assert tk.multilingual
+    assert tk.eot == 50257 && tk.sot == 50258 && tk.lang_begin == 50259 && tk.n_langs == 99
+    assert tk.translate == 50358 && tk.transcribe == 50359 && tk.no_speech == 50362
+    assert tk.no_timestamps == 50363 && tk.ts_begin == 50364 && tk.n_vocab == 51865
+    let .Some(en_id) = lang_token(tk, "en") else { assert false; return }
+    let .Some(de_id) = lang_token(tk, "DE") else { assert false; return }
+    let .Some(su_id) = lang_token(tk, "su") else { assert false; return }
+    assert en_id == 50259 && de_id == 50261 && su_id == 50357
+    assert lang_code(tk, de_id) == "de"
+    assert lang_token(tk, "xx") is .None
+}
+
+test "multilingual ranges and text mask use shifted IDs and multilingual quotes" {
+    let tk = tokens_for(MULTI_VOCAB)
+    let e: Vec<u32> = []
+    assert same4(next_ranges(tk, e), [0, 0, 50364, 50415])
+    assert same4(next_ranges(tk, [50364, 843, 50401]), [50257, 50364, 50401, 51865])
+    let a = suppress_mask(tk)
+    let b = text_mask(tk)
+    // EOT (50257) is allowed; SOT (50258), languages (50259..50357), and no_timestamps (50363) are suppressed.
+    assert ((a[(50257u32 / 8).to_u64()].to_u32() >> (50257u32 % 8)) & 1u32) == 0u32
+    assert ((a[(50258u32 / 8).to_u64()].to_u32() >> (50258u32 % 8)) & 1u32) == 1u32
+    assert ((a[(50261u32 / 8).to_u64()].to_u32() >> (50261u32 % 8)) & 1u32) == 1u32
+    assert ((a[(50363u32 / 8).to_u64()].to_u32() >> (50363u32 % 8)) & 1u32) == 1u32
+    let freed: u32 = 0
+    for id in 0u32..MULTI_VOCAB {
+        let i = (id / 8).to_u64()
+        let was = (a[i].to_u32() >> (id % 8)) & 1u32
+        let now = (b[i].to_u32() >> (id % 8)) & 1u32
+        if was != now {
+            assert id == 1 || id == 503
             freed += 1
         }
     }

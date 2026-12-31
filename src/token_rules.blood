@@ -1,5 +1,9 @@
 /// OpenAI's token rules for greedy decoding with timestamps (PLAN.md 6.2), as data for `pick`.
+/// Supports both English-only (n_vocab = 51864) and multilingual v1/v2 (n_vocab = 51865) models.
 namespace wb
+
+pub const ENGLISH_VOCAB: u32 = 51864
+pub const MULTI_VOCAB: u32 = 51865
 
 pub const EOT: u32 = 50256
 pub const SOT: u32 = 50257
@@ -10,22 +14,123 @@ pub const TS_LAST: u32 = 51863
 pub const N_VOCAB: u32 = 51864
 /// At most this many tokens are sampled per window.
 pub const SAMPLE_LEN: u32 = 224
-/// 32-bit words of the suppress mask: one bit per vocabulary entry.
+/// 32-bit words of the suppress mask: one bit per vocabulary entry (covers up to 51872).
 pub const MASK_WORDS: u32 = 1621
 
-priv const SUPPRESS: [u32; 91] = [1, 2, 7, 8, 9, 10, 14, 25, 26, 27, 28, 29, 31, 58, 59, 60, 61, 62, 63, 90, 91, 92, 93,
+/// Special token IDs for either English-only (51864) or multilingual (51865) models.
+@derive(Copy)
+pub struct Tokens {
+    pub eot: u32
+    pub sot: u32
+    pub lang_begin: u32
+    pub n_langs: u32
+    pub translate: u32
+    pub transcribe: u32
+    pub sot_lm: u32
+    pub sot_prev: u32
+    pub no_speech: u32
+    pub no_timestamps: u32
+    pub ts_begin: u32
+    pub n_vocab: u32
+    pub multilingual: bool
+}
+
+pub fn tokens_for(n_vocab: u32) -> Tokens {
+    if n_vocab == MULTI_VOCAB {
+        return Tokens {
+            eot: 50257,
+            sot: 50258,
+            lang_begin: 50259,
+            n_langs: 99,
+            translate: 50358,
+            transcribe: 50359,
+            sot_lm: 50360,
+            sot_prev: 50361,
+            no_speech: 50362,
+            no_timestamps: 50363,
+            ts_begin: 50364,
+            n_vocab: MULTI_VOCAB,
+            multilingual: true,
+        }
+    }
+    Tokens {
+        eot: EOT,
+        sot: SOT,
+        lang_begin: 50258,
+        n_langs: 0,
+        translate: 50357,
+        transcribe: 50358,
+        sot_lm: 50359,
+        sot_prev: 50360,
+        no_speech: NO_SPEECH,
+        no_timestamps: NO_TIMESTAMPS,
+        ts_begin: TS_BEGIN,
+        n_vocab: ENGLISH_VOCAB,
+        multilingual: false,
+    }
+}
+
+/// Official OpenAI Whisper 99 multilingual language codes in token order (50259..50357).
+priv const LANGS: [str; 99] = [
+    "en", "zh", "de", "es", "ru", "ko", "fr", "ja", "pt", "tr", "pl", "ca",
+    "nl", "ar", "sv", "it", "id", "hi", "fi", "vi", "he", "uk", "el", "ms",
+    "cs", "ro", "da", "hu", "ta", "no", "th", "ur", "hr", "bg", "lt", "la",
+    "mi", "ml", "cy", "sk", "te", "fa", "lv", "bn", "sr", "az", "sl", "kn",
+    "et", "mk", "br", "eu", "is", "hy", "ne", "mn", "bs", "kk", "sq", "sw",
+    "gl", "mr", "pa", "si", "km", "sn", "yo", "so", "af", "oc", "ka", "be",
+    "tg", "sd", "gu", "am", "yi", "lo", "uz", "fo", "ht", "ps", "tk", "nn",
+    "mt", "sa", "lb", "my", "bo", "tl", "mg", "as", "tt", "haw", "ln", "ha",
+    "ba", "jw", "su",
+]
+
+/// Returns the language token ID for an ISO code (e.g. `"de"` -> `50261`), or `.None`.
+pub fn lang_token(tk: Tokens, code: str) -> Option<u32> {
+    if !tk.multilingual { return .None }
+    let low = std.text.ascii_lower_str(code)
+    for i in 0u64..LANGS.len() {
+        if LANGS[i] == low { return .Some(tk.lang_begin + i.to_u32()) }
+    }
+    .None
+}
+
+/// Returns the ISO code for a language token ID, or `"?"` if out of range.
+pub fn lang_code(tk: Tokens, id: u32) -> str {
+    if !tk.multilingual || id < tk.lang_begin || id >= tk.lang_begin + tk.n_langs { return "?" }
+    LANGS[(id - tk.lang_begin).to_u64()].clone()
+}
+
+/// English non-speech + special tokens (84 + 7 = 91 IDs, gpt2 BPE).
+priv const SUPPRESS_EN: [u32; 91] = [1, 2, 7, 8, 9, 10, 14, 25, 26, 27, 28, 29, 31, 58, 59, 60, 61, 62, 63, 90, 91, 92, 93,
     357, 366, 438, 532, 685, 705, 796, 930, 1058, 1220, 1267, 1279, 1303, 1343, 1377, 1391, 1635, 1782, 1875, 2162,
     2361, 2488, 3467, 4008, 4211, 4600, 4808, 5299, 5855, 6329, 7203, 9609, 9959, 10563, 10786, 11420, 11709,
     11907, 13163, 13697, 13700, 14808, 15306, 16410, 16791, 17992, 19203, 19510, 20724, 22305, 22935, 27007,
     30109, 30420, 33409, 34949, 40283, 40493, 40549, 47282, 49146, 50257, 50357, 50358, 50359, 50360, 50361, 50362]
 
-/// `"` and ` "`.
-priv const QUOTES: [u32; 2] = [1, 366]
+/// Multilingual non-speech tokens (82 IDs, multilingual BPE; special tokens added in suppress_mask_for).
+priv const SUPPRESS_MULTI_TEXT: [u32; 82] = [1, 2, 7, 8, 9, 10, 14, 25, 26, 27, 28, 29, 31, 58, 59, 60, 61, 62, 63, 90, 91, 92, 93,
+    359, 503, 522, 542, 873, 893, 902, 918, 922, 931, 1350, 1853, 1982, 2460, 2627, 3246, 3253, 3268, 3536, 3846,
+    3961, 4183, 4667, 6585, 6647, 7273, 9061, 9383, 10428, 10929, 11938, 12033, 12331, 12562, 13793, 14157, 14635,
+    15265, 15618, 16553, 16604, 18362, 18956, 20075, 21675, 22520, 26130, 26161, 26435, 28279, 29464, 31650, 32302,
+    32470, 36865, 42863, 47425, 49870, 50254]
+
+/// `"` and ` "` in gpt2 (English) and multilingual BPE.
+priv const QUOTES_EN: [u32; 2] = [1, 366]
+priv const QUOTES_MULTI: [u32; 2] = [1, 503]
+
+priv fn set_bit(mut words: Vec<u32>, id: u32) {
+    words[(id / 32).to_u64()] = words[(id / 32).to_u64()] | (1u32 << (id % 32))
+}
 
 /// The suppress mask as little-endian u32 words: bit `id % 32` of word `id / 32`.
-pub fn suppress_mask() -> Vec<u8> {
+pub fn suppress_mask(tk: Tokens) -> Vec<u8> {
     let words: Vec<u32> = Vec.filled(MASK_WORDS.to_u64(), 0u32)
-    for id in SUPPRESS { words[(id / 32).to_u64()] = words[(id / 32).to_u64()] | (1u32 << (id % 32)) }
+    if tk.multilingual {
+        for id in SUPPRESS_MULTI_TEXT { set_bit(mut words, id) }
+        // Suppress SOT, all language tokens, translate, transcribe, sot_lm, sot_prev, no_speech, no_timestamps.
+        for id in tk.sot..(tk.no_timestamps + 1) { set_bit(mut words, id) }
+    } else {
+        for id in SUPPRESS_EN { set_bit(mut words, id) }
+    }
     let out: Vec<u8> = []
     for w in words { out.push_u32_le(w) }
     out
@@ -33,25 +138,26 @@ pub fn suppress_mask() -> Vec<u8> {
 
 /// The mask for decoding without timestamps: the same, but double quotes stay allowed. With them
 /// banned, the model skips whole sentences of quoted dialogue.
-pub fn text_mask() -> Vec<u8> {
-    let out = suppress_mask()
-    for id in QUOTES { out[(id / 8).to_u64()] = out[(id / 8).to_u64()] & (255u32 ^ (1u32 << (id % 8))).to_u8() }
+pub fn text_mask(tk: Tokens) -> Vec<u8> {
+    let out = suppress_mask(tk)
+    let quotes = if tk.multilingual { QUOTES_MULTI } else { QUOTES_EN }
+    for id in quotes { out[(id / 8).to_u64()] = out[(id / 8).to_u64()] & (255u32 ^ (1u32 << (id % 8))).to_u8() }
     out
 }
 
 /// `{text_lo, text_hi, ts_lo, ts_hi}`, two half-open ranges of allowed IDs after `sampled` (the
-/// tokens after the start token).
-pub fn next_ranges(sampled: [u32]) -> [u32; 4] {
+/// tokens after the prompt prefix).
+pub fn next_ranges(tk: Tokens, sampled: [u32]) -> [u32; 4] {
     let n = sampled.len()
-    if n == 0 { return [0, 0, TS_BEGIN, TS_BEGIN + 51] }
+    if n == 0 { return [0, 0, tk.ts_begin, tk.ts_begin + 51] }
     let last = sampled[n - 1]
-    if last >= TS_BEGIN {
-        if n == 1 || sampled[n - 2] >= TS_BEGIN { return [0, TS_BEGIN, 0, 0] }
-        return [EOT, TS_BEGIN, last, N_VOCAB]
+    if last >= tk.ts_begin {
+        if n == 1 || sampled[n - 2] >= tk.ts_begin { return [0, tk.ts_begin, 0, 0] }
+        return [tk.eot, tk.ts_begin, last, tk.n_vocab]
     }
-    let ts_lo: u32 = TS_BEGIN
-    for i in 0u64..n { if sampled[i] >= TS_BEGIN { ts_lo = sampled[i] + 1 } }
-    [0, TS_BEGIN, ts_lo, N_VOCAB]
+    let ts_lo: u32 = tk.ts_begin
+    for i in 0u64..n { if sampled[i] >= tk.ts_begin { ts_lo = sampled[i] + 1 } }
+    [0, tk.ts_begin, ts_lo, tk.n_vocab]
 }
 
 /// The sum of all log-probabilities, the end token's included, over the token count plus 1.

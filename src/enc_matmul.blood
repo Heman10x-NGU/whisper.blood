@@ -85,17 +85,25 @@ pub fn DecMatmulPipes.open(g: Gpu, l: Lanes) -> DecMatmulPipes needs { GpuSys } 
 /// bias when it has one, then gelu when `gelu` is set (only with a bias). 1 to 8 rows; one row
 /// uses the r1 kernel. `x` must hold 8 rows of `m.n_in` floats.
 pub fn DecMatmulPipes.enc(p: DecMatmulPipes, e: Enc, w: Buf, m: Mat, x: At, y: At, n_rows: u32, gelu: bool) needs { GpuSys } fails { GpuError } {
-    mm_dec(p, e, w, m, x, y, n_rows, gelu, n_rows == 1)?
+    mm_dec(p, e, w, m, x, y, n_rows, gelu, n_rows == 1, false)?
+}
+
+/// Same as `enc`, for `decoder.token_embedding.weight` whose GPU allocation is padded to a multiple of 8 rows
+/// so `n_out` (e.g. 51865 for multilingual models) may be unaligned while 8x8 tile loads stay in bounds.
+pub fn DecMatmulPipes.enc_logits(p: DecMatmulPipes, e: Enc, w: Buf, m: Mat, x: At, y: At, n_rows: u32) needs { GpuSys } fails { GpuError } {
+    mm_dec(p, e, w, m, x, y, n_rows, false, n_rows == 1, true)?
 }
 
 /// The same, always with the r8 kernel. Gate 0 uses it to test r8 on one row.
 pub fn DecMatmulPipes.enc_r8(p: DecMatmulPipes, e: Enc, w: Buf, m: Mat, x: At, y: At, n_rows: u32, gelu: bool) needs { GpuSys } fails { GpuError } {
-    mm_dec(p, e, w, m, x, y, n_rows, gelu, false)?
+    mm_dec(p, e, w, m, x, y, n_rows, gelu, false, false)?
 }
 
-priv fn mm_dec(p: DecMatmulPipes, e: Enc, w: Buf, m: Mat, x: At, y: At, n_rows: u32, gelu: bool, one: bool) needs { GpuSys } fails { GpuError } {
+priv fn mm_dec(p: DecMatmulPipes, e: Enc, w: Buf, m: Mat, x: At, y: At, n_rows: u32, gelu: bool, one: bool, allow_padded_out: bool) needs { GpuSys } fails { GpuError } {
     if n_rows == 0 || n_rows > 32 { fail GpuError { message: "mm_dec takes 1 to 32 rows, got $n_rows" } }
-    if m.n_in % 8 != 0 || m.n_out % 8 != 0 { fail GpuError { message: "mm_dec: unsupported shape ${m.n_in}x${m.n_out}" } }
+    if m.n_in % 8 != 0 || m.n_out == 0 || (!allow_padded_out && m.n_out % 8 != 0) {
+        fail GpuError { message: "mm_dec: unsupported shape ${m.n_in}x${m.n_out}" }
+    }
     let has_bias = m.bias is .Some(_)
     if gelu && !has_bias { fail GpuError { message: "mm_dec: gelu needs a bias" } }
     let eights = (n_rows + 7) / 8
