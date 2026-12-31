@@ -1,0 +1,18 @@
+# Linux only. Set ARCH for your card, e.g. make -f Makefile.cuda ARCH=sm_86.
+NVCC ?= nvcc
+BLOOD ?= blood
+ARCH ?= sm_75
+CUDA_LDFLAGS ?=
+
+.PHONY: all check FORCE
+all: whisper_blood
+
+# Rebuild on ARCH/toolchain changes too. Do not silently reuse another GPU's binary.
+src/libwb_cuda.so: src/cuda_bridge.cu src/metal_bridge.h FORCE
+	$(NVCC) -std=c++17 -O3 -arch=$(ARCH) -Xcompiler=-fPIC --shared --cudart=shared $< $(CUDA_LDFLAGS) -lcublas -o $@
+
+whisper_blood: src/libwb_cuda.so
+	$(BLOOD) build wb.main --release -o $@
+
+check: whisper_blood
+	LD_LIBRARY_PATH="$(CURDIR)/src$${LD_LIBRARY_PATH:+:$$LD_LIBRARY_PATH}" ./whisper_blood selfcheck
