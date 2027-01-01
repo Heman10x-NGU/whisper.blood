@@ -102,6 +102,109 @@ pub fn json_out(tr: Transcript, rt: RunTimes) -> Vec<u8> {
     std.bytes.of_str(s)
 }
 
+priv fn hex_digit(n: u8) -> u8 { if n < 10u8 { 48u8 + n } else { 87u8 + n } }
+
+/// Escapes UTF-8 bytes as a JSON string literal (with surrounding quotes).
+priv fn push_json_str(mut out: Vec<u8>, raw: [u8]) {
+    out.push(34u8)
+    for b in raw {
+        if b == 34u8 {
+            out.push(92u8); out.push(34u8)
+        } else if b == 92u8 {
+            out.push(92u8); out.push(92u8)
+        } else if b == 10u8 {
+            out.push(92u8); out.push(110u8)
+        } else if b == 13u8 {
+            out.push(92u8); out.push(114u8)
+        } else if b == 9u8 {
+            out.push(92u8); out.push(116u8)
+        } else if b < 32u8 {
+            push_str(mut out, "\\u00")
+            out.push(hex_digit(b >> 4))
+            out.push(hex_digit(b & 15u8))
+        } else {
+            out.push(b)
+        }
+    }
+    out.push(34u8)
+}
+
+/// Plain text output when `--word-timestamps` is enabled: one `[start --> end] word` line per word.
+pub fn text_words_out(v: Vocab, tr: Transcript) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for l in tr.lanes {
+        for s in l.segments {
+            for w in s.words {
+                let t = seg_text(v, w.tokens)
+                if t.len() == 0 { continue }
+                push_str(mut out, "[${secs(w.start)} --> ${secs(w.end)}] ")
+                for b in t { out.push(b) }
+                out.push(10u8)
+            }
+        }
+    }
+    out
+}
+
+/// SubRip subtitles when `--word-timestamps` is enabled: one numbered cue per word.
+pub fn srt_words_out(v: Vocab, tr: Transcript) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let k: u64 = 0
+    for l in tr.lanes {
+        for s in l.segments {
+            for w in s.words {
+                let t = seg_text(v, w.tokens)
+                if t.len() == 0 { continue }
+                k += 1
+                push_str(mut out, "$k\n${srt_time(w.start)} --> ${srt_time(w.end)}\n")
+                for b in t { out.push(b) }
+                push_str(mut out, "\n\n")
+            }
+        }
+    }
+    out
+}
+
+/// JSON output when `--word-timestamps` is enabled: preserves `windows`, `segments`, and `timings`
+/// and adds top-level `words` with `word`, `start`, `end`, `probability`, and `tokens`.
+pub fn json_words_out(v: Vocab, tr: Transcript, rt: RunTimes) -> Vec<u8> {
+    let out: Vec<u8> = []
+    push_str(mut out, "{\"windows\": [")
+    for i in 0u64..tr.windows.len() {
+        let w = tr.windows[i]
+        if i > 0 { push_str(mut out, ", ") }
+        push_str(mut out, "{\"lane\": ${w.lane}, \"first_frame\": ${w.first_frame}, \"n_frames\": ${w.n_frames}, \"tokens\": ${tokens_json(w.tokens)}, ")
+        push_str(mut out, "\"avg_logprob\": ${std.text.fmt_f32_sci(w.avg_logprob, 8)}, \"no_speech\": ${std.text.fmt_f32_sci(w.no_speech, 8)}}")
+    }
+    push_str(mut out, "], \"segments\": [")
+    let first = true
+    for l in tr.lanes {
+        for g in l.segments {
+            if !first { push_str(mut out, ", ") }
+            first = false
+            push_str(mut out, "[${secs(g.start)}, ${secs(g.end)}, ${tokens_json(g.tokens)}]")
+        }
+    }
+    push_str(mut out, "], \"words\": [")
+    let wfirst = true
+    for l in tr.lanes {
+        for g in l.segments {
+            for wd in g.words {
+                let txt = seg_text(v, wd.tokens)
+                if txt.len() == 0 { continue }
+                if !wfirst { push_str(mut out, ", ") }
+                wfirst = false
+                push_str(mut out, "{\"word\": ")
+                push_json_str(mut out, txt)
+                push_str(mut out, ", \"start\": ${secs(wd.start)}, \"end\": ${secs(wd.end)}, \"probability\": ${std.text.fmt_f64_fixed(wd.prob.to_f64(), 4)}, \"tokens\": ${tokens_json(wd.tokens)}}")
+            }
+        }
+    }
+    push_str(mut out, "], \"timings\": {\"load_ms\": ${ms3(rt.load_ns)}, \"mel_ms\": ${ms3(rt.mel_ns)}, \"encode_ms\": ${ms3(rt.encode_ns)}, ")
+    push_str(mut out, "\"decode_ms\": ${ms3(rt.decode_ns)}, \"total_ms\": ${ms3(rt.total_ns)}, \"rounds\": ${tr.times.rounds}}}\n")
+    out
+}
+
 /// The --stats lines for standard error.
 pub fn stats_text(tr: Transcript, rt: RunTimes) -> str {
     "load ${ms3(rt.load_ns)} ms, mel ${ms3(rt.mel_ns)} ms, encode ${ms3(rt.encode_ns)} ms, decode ${ms3(rt.decode_ns)} ms, total ${ms3(rt.total_ns)} ms, ${tr.lanes.len()} lanes, ${tr.windows.len()} windows, ${tr.times.rounds} rounds"

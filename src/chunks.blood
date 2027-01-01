@@ -46,7 +46,8 @@ pub fn run_chunks(g: Gpu, m: Model, mel: Mel, en: Encoder, dc: Decoder, chunks: 
         for i in 0u64..chunks.len() { if chunks[i].n == 3000 - want { order.push(i) } }
     }
     let texts: Vec<Vec<u32>> = []
-    for _c in chunks { texts.push([]) }
+    let chunk_words: Vec<Vec<Word>> = []
+    for _c in chunks { texts.push([]); chunk_words.push([]) }
     let windows: Vec<Window> = []
     let times = LaneTimes { encode_ns: 0, decode_ns: 0, rounds: 0 }
     let at: u64 = 0
@@ -74,15 +75,24 @@ pub fn run_chunks(g: Gpu, m: Model, mel: Mel, en: Encoder, dc: Decoder, chunks: 
         for j in 0u64..k {
             let i = order[at + j]
             let r = res[j]
-            windows.push(Window { lane: i.to_u32(), first_frame: chunks[i].first, n_frames: chunks[i].n, tokens: r.tokens.clone(), avg_logprob: r.avg_logprob, no_speech: r.no_speech, hit_limit: r.hit_limit })
-            if !(r.no_speech > 0.6 && r.avg_logprob < -0.5) { texts[i] = r.tokens.clone() }
+            let c = chunks[i]
+            windows.push(Window { lane: i.to_u32(), first_frame: c.first, n_frames: c.n, tokens: r.tokens.clone(), avg_logprob: r.avg_logprob, no_speech: r.no_speech, hit_limit: r.hit_limit })
+            if !(r.no_speech > 0.6 && r.avg_logprob < -0.5) {
+                texts[i] = r.tokens.clone()
+                if r.align_steps > 0 && r.tokens.len() > 0 {
+                    let (t_starts, t_ends) = align_window_tokens(r.align_weights, r.align_steps.to_u64(), r.align_heads.to_u64(), r.align_stride.to_u64(), c.first, c.n, r.tokens, 1)
+                    if t_starts.len() == r.tokens.len() {
+                        chunk_words[i] = group_words(m.vocab, r.tokens, r.token_probs, t_starts, t_ends, c.first, c.first + c.n)
+                    }
+                }
+            }
         }
         at += k
     }
     let lanes: Vec<Lane> = []
     for i in 0u64..chunks.len() {
         let c = chunks[i]
-        lanes.push(Lane { id: i.to_u32(), seek: c.first + c.n, end: c.first + c.n, segments: [Segment { start: c.first, end: c.first + c.n, tokens: texts[i].clone() }] })
+        lanes.push(Lane { id: i.to_u32(), seek: c.first + c.n, end: c.first + c.n, segments: [Segment { start: c.first, end: c.first + c.n, tokens: texts[i].clone(), words: chunk_words[i].clone() }] })
     }
     Transcript { windows: windows, lanes: lanes, times: times }
 }

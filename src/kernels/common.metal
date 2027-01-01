@@ -10,6 +10,7 @@ struct EncAttnParams { uint n_tok, n_heads, n_win, pad; };
 struct LnParams      { uint n_rows, n_embd, b_rows; float eps; };
 struct KvParams      { uint n_rows, rows_per_slot, n_heads, cap, slot_stride; };
 struct DecAttnParams { uint n_heads, cap, slot_stride, n_rows; };
+struct DecAttnWeightsParams { uint n_heads, cap, slot_stride, n_rows, n_align, align_frames; };
 struct EmbedParams   { uint n_embd, n_rows; };
 struct PickParams    { uint n_vocab, n_rows, want_no_speech, no_speech_id; };
 struct PickOut       { uint token; float logprob, no_speech, pad; };

@@ -1,0 +1,250 @@
+namespace wb
+
+priv fn test_cfg(layers: u32, heads: u32) -> Config {
+    Config { n_vocab: 51864, n_audio_ctx: 1500, d: heads * 64, n_head: heads, n_audio_layer: layers, n_text_ctx: 448, n_text_layer: layers, n_mels: 80 }
+}
+
+priv fn make_vocab(items: [str]) -> Vocab {
+    let bytes: Vec<u8> = []
+    let starts: Vec<u64> = [0]
+    for s in items {
+        for b in std.bytes.of_str(s) { bytes.push(b) }
+        starts.push(bytes.len())
+    }
+    Vocab { bytes: bytes, starts: starts }
+}
+
+priv fn abs_f32(x: f32) -> f32 { if x < 0.0f32 { -x } else { x } }
+
+test "alignment head tables match official OpenAI .en specs" {
+    let tiny = AlignSpec.for_config(test_cfg(4, 6))
+    assert tiny.heads.len() == 8
+    assert !tiny.layer_has[0] && tiny.layer_has[1] && tiny.layer_has[3]
+
+    let base = AlignSpec.for_config(test_cfg(6, 8))
+    assert base.heads.len() == 5
+    assert !base.layer_has[0] && !base.layer_has[2] && base.layer_has[3] && base.layer_has[4] && base.layer_has[5]
+    assert base.layer_maps[3][3] == 0u32 && base.layer_maps[3][0] == ALIGN_SKIP
+    assert base.layer_maps[4][7] == 1u32
+    assert base.layer_maps[5][1] == 2u32 && base.layer_maps[5][5] == 3u32 && base.layer_maps[5][7] == 4u32
+
+    let small = AlignSpec.for_config(test_cfg(12, 12))
+    assert small.heads.len() == 19
+    assert !small.layer_has[5] && small.layer_has[6] && small.layer_maps[6][6] == 0u32
+
+    let med = AlignSpec.for_config(test_cfg(24, 16))
+    assert med.heads.len() == 18
+    assert !med.layer_has[10] && med.layer_has[11] && med.layer_maps[11][4] == 0u32
+}
+
+test "median filter uses reflect padding and suppresses single-frame spikes" {
+    // Impulse spike at index 2 is removed by width-3 reflect median filter.
+    let row: Vec<f32> = [1.0f32, 1.0, 100.0, 1.0, 1.0]
+    let out = median_filter_row(row, 3)
+    assert out.len() == 5
+    for v in out { assert abs_f32(v - 1.0f32) < 1e-6f32 }
+
+    // Reflect padding on [10, 20, 30, 40, 50] with width 3:
+    // pad -> [20, 10, 20, 30, 40, 50, 40], medians -> [20, 20, 30, 40, 40]
+    let ramp: Vec<f32> = [10.0f32, 20.0, 30.0, 40.0, 50.0]
+    let m3 = median_filter_row(ramp, 3)
+    assert m3[0] == 20.0f32 && m3[1] == 20.0f32 && m3[2] == 30.0f32 && m3[3] == 40.0f32 && m3[4] == 40.0f32
+
+    // Short row (len <= width / 2) is returned unchanged, matching OpenAI timing.py.
+    let short: Vec<f32> = [3.0f32, 7.0, 5.0]
+    let m7 = median_filter_row(short, 7)
+    assert m7.len() == 3 && m7[0] == 3.0f32 && m7[1] == 7.0f32 && m7[2] == 5.0f32
+}
+
+test "dtw finds monotone alignment along low-cost diagonal bands" {
+    // 3 rows x 9 cols; row 0 favors cols 0..2, row 1 favors cols 3..5, row 2 favors cols 6..8.
+    let mat: Vec<f32> = Vec.filled(27, 5.0f32)
+    for c in 0u64..3 { mat[0 * 9 + c] = -5.0f32 }
+    for c in 3u64..6 { mat[1 * 9 + c] = -5.0f32 }
+    for c in 6u64..9 { mat[2 * 9 + c] = -5.0f32 }
+    let jumps = dtw(mat, 3, 9)
+    assert jumps.len() == 3
+    assert jumps[0] == 0u32 && jumps[1] == 3u32 && jumps[2] == 6u32
+}
+
+test "align_scores ignores padded tail frames beyond n_frames" {
+    // 4 steps, 1 head, stride 56 frames, valid n_frames = 40 (four 10-frame speech bands).
+    // Put huge bogus logits in padded frames 40..55; valid bands sit at [0..9], [10..19], [20..29], [30..39].
+    let stride: u64 = 56
+    let raw: Vec<f32> = Vec.filled(4 * stride, 0.0f32)
+    for s in 0u64..4 {
+        let lo = s * 10
+        let hi = lo + 10
+        for f in lo..hi { raw[s * stride + f] = 8.0f32 }
+        // Huge value in the zero-padded tail that would ruin softmax if not truncated to n_frames.
+        for f in 40u64..stride { raw[s * stride + f] = 50.0f32 }
+    }
+    let jumps = align_scores(raw, 4, 1, stride, 40, [0, 1, 2, 3])
+    assert jumps.len() == 4
+    assert jumps[0] == 0u32
+    assert jumps[1] >= 8u32 && jumps[1] <= 12u32
+    assert jumps[2] >= 18u32 && jumps[2] <= 22u32
+    assert jumps[3] >= 28u32 && jumps[3] <= 32u32
+}
+
+test "group_words merges subwords and punctuations without stretching word end times" {
+    // Tokens: " fellow" [40..80], " Amer" [80..100], "icans" [100..140], "," [140..190], " ask" [200..230]
+    let v = make_vocab([" fellow", " Amer", "icans", ",", " ask", " \""])
+    let words = group_words(
+        v,
+        [0u32, 1, 2, 3, 4],
+        [0.9f32, 0.8, 0.9, 0.7, 0.95],
+        [40u32, 80, 100, 140, 200],
+        [80u32, 100, 140, 190, 230],
+        0u32,
+        250u32,
+    )
+    assert words.len() == 3
+    // Word 0: " fellow"
+    assert words[0].start == 40u32 && words[0].end == 80u32 && words[0].tokens.len() == 1
+    // Word 1: " Americans," keeps end = 140 (before trailing comma's 190), contains 3 tokens
+    assert words[1].start == 80u32 && words[1].end == 140u32 && words[1].tokens.len() == 3
+    // Word 2: " ask"
+    assert words[2].start == 200u32 && words[2].end == 230u32 && words[2].tokens.len() == 1
+
+    // Prepended quote attaches to the following word while preserving its timing.
+    let qwords = group_words(
+        v,
+        [5u32, 4u32],
+        [0.5f32, 0.9f32],
+        [10u32, 50u32],
+        [20u32, 90u32],
+        0u32,
+        100u32,
+    )
+    assert qwords.len() == 1 && qwords[0].tokens.len() == 2 && qwords[0].start == 50u32 && qwords[0].end == 90u32
+}
+
+test "dec_attn_weights matches dec_attn output bit-for-bit and captures selected heads" {
+    provide { GpuSys } {
+        let g = Gpu.open()?
+        let l = Lanes.probe(g)?
+        let p_plain = DecAttnPipes.open(g, l)?
+        let p_w = DecAttnWeightPipe.open(g, l)?
+
+        let n_heads: u32 = 4
+        let cap: u32 = 16
+        let n_rows: u32 = 1
+        let n_align: u32 = 2
+        let align_frames: u32 = 8
+        let stride: u32 = n_heads * cap * 64
+
+        let q_buf = g.buffer(n_heads.to_u64() * 64 * 4)?
+        let k_buf = g.buffer(stride.to_u64() * 2)?
+        let v_buf = g.buffer(stride.to_u64() * 2)?
+        let o_plain = g.buffer(n_heads.to_u64() * 64 * 4)?
+        let o_w = g.buffer(n_heads.to_u64() * 64 * 4)?
+        let slots = g.buffer(4)?
+        let lens = g.buffer(4)?
+        let hmap = g.buffer(n_heads.to_u64() * 4)?
+        let wout = g.buffer(n_align.to_u64() * align_frames.to_u64() * 4)?
+
+        // Set q = 1.0 everywhere so dot(q * 0.125, k) = 8.0 * k_val (since 64 * 0.125 = 8.0).
+        let qb: Vec<u8> = []
+        for _i in 0u64..(n_heads.to_u64() * 64) { qb.push_u32_le(1.0f32.to_bits()) }
+        q_buf.write(0, qb)?
+
+        // Set K to constant FP16 per (head, frame): 0x3C00 = 1.0, 0x4000 = 2.0, 0x3800 = 0.5.
+        let kb: Vec<u8> = []
+        let vb: Vec<u8> = []
+        for h in 0u32..n_heads {
+            for t in 0u32..cap {
+                let half_k: u16 = if h == 1 && t == 3 { 0x4000u16 } else if h == 3 && t == 5 { 0x3800u16 } else { 0x3C00u16 }
+                let half_v: u16 = if t % 2 == 0 { 0x3C00u16 } else { 0x3800u16 }
+                for _c in 0u32..64 {
+                    kb.push((half_k & 255u16).to_u8())
+                    kb.push((half_k >> 8).to_u8())
+                    vb.push((half_v & 255u16).to_u8())
+                    vb.push((half_v >> 8).to_u8())
+                }
+            }
+        }
+        k_buf.write(0, kb)?
+        v_buf.write(0, vb)?
+        let sb: Vec<u8> = []
+        sb.push_u32_le(0u32)
+        slots.write(0, sb)?
+        let lb: Vec<u8> = []
+        lb.push_u32_le(cap)
+        lens.write(0, lb)?
+        // Select heads 1 (slot 0) and 3 (slot 1); skip heads 0 and 2.
+        let hb: Vec<u8> = []
+        hb.push_u32_le(ALIGN_SKIP)
+        hb.push_u32_le(0u32)
+        hb.push_u32_le(ALIGN_SKIP)
+        hb.push_u32_le(1u32)
+        hmap.write(0, hb)?
+
+        let e = g.begin()?
+        p_plain.enc(e, At { buf: q_buf, off: 0 }, At { buf: k_buf, off: 0 }, At { buf: v_buf, off: 0 }, At { buf: o_plain, off: 0 }, At { buf: slots, off: 0 }, At { buf: lens, off: 0 }, n_heads, cap, stride, n_rows, 128)?
+        p_w.enc(e, At { buf: q_buf, off: 0 }, At { buf: k_buf, off: 0 }, At { buf: v_buf, off: 0 }, At { buf: o_w, off: 0 }, At { buf: slots, off: 0 }, At { buf: lens, off: 0 }, At { buf: hmap, off: 0 }, At { buf: wout, off: 0 }, n_heads, cap, stride, n_rows, n_align, align_frames, 128)?
+        e.submit()?
+        let _sp = e.wait()?
+
+        let r1: Vec<u8> = Vec.filled(n_heads.to_u64() * 64 * 4, 0u8)
+        let r2: Vec<u8> = Vec.filled(n_heads.to_u64() * 64 * 4, 0u8)
+        o_plain.read(0, mut r1)?
+        o_w.read(0, mut r2)?
+        for i in 0u64..r1.len() { assert r1[i] == r2[i] }
+
+        let wr: Vec<u8> = Vec.filled(n_align.to_u64() * align_frames.to_u64() * 4, 0u8)
+        wout.read(0, mut wr)?
+        // Align slot 0 (head 1): t=3 had k=2.0 -> 64 * 0.125 * 2.0 = 16.0; other t had k=1.0 -> 8.0
+        let h1_t0 = std.f32.from_bits(std.bytes.load_u32_le(wr, 0))
+        let h1_t3 = std.f32.from_bits(std.bytes.load_u32_le(wr, 3 * 4))
+        // Align slot 1 (head 3): t=5 had k=0.5 -> 64 * 0.125 * 0.5 = 4.0; other t had k=1.0 -> 8.0
+        let h3_t5 = std.f32.from_bits(std.bytes.load_u32_le(wr, (align_frames.to_u64() + 5) * 4))
+        assert abs_f32(h1_t0 - 8.0f32) < 1e-3f32
+        assert abs_f32(h1_t3 - 16.0f32) < 1e-3f32
+        assert abs_f32(h3_t5 - 4.0f32) < 1e-3f32
+
+        for b in [q_buf, k_buf, v_buf, o_plain, o_w, slots, lens, hmap, wout] { b.release() }
+        p_w.release()
+    }
+}
+
+test "align_window_tokens maps 20 ms encoder frames to 10 ms file frames with first_frame and step_offset" {
+    // 4 steps (0..3), 1 head, stride 32, n_frames = 60 (30 encoder frames of 20 ms each).
+    // Step 0 = SOT, step 1 = text tok A (frames 0..9), step 2 = text tok B (frames 10..19), step 3 = EOT (frames 20..29).
+    let stride: u64 = 32
+    let raw: Vec<f32> = Vec.filled(4 * stride, 0.0f32)
+    for f in 0u64..10 { raw[1 * stride + f] = 8.0f32 }
+    for f in 10u64..20 { raw[2 * stride + f] = 8.0f32 }
+    for f in 20u64..30 { raw[3 * stride + f] = 8.0f32 }
+    let (starts, ends) = align_window_tokens(raw, 4, 1, stride, 500u32, 60u32, [100u32, 200u32], 1u64)
+    assert starts.len() == 2 && ends.len() == 2
+    assert starts[0] == 500u32
+    assert ends[0] == starts[1]
+    assert starts[1] >= 516u32 && starts[1] <= 524u32
+    assert ends[1] >= 536u32 && ends[1] <= 544u32
+}
+
+test "word outputs format text, srt, and escaped json cleanly" {
+    let v = make_vocab([" \"hi\"", " world"])
+    let w0 = Word { start: 40u32, end: 95u32, tokens: [0u32], prob: 0.9125f32 }
+    let w1 = Word { start: 100u32, end: 150u32, tokens: [1u32], prob: 0.875f32 }
+    let seg = Segment { start: 0u32, end: 200u32, tokens: [0u32, 1u32], words: [w0, w1] }
+    let tr = Transcript {
+        windows: [],
+        lanes: [Lane { id: 0u32, seek: 200u32, end: 200u32, segments: [seg] }],
+        times: LaneTimes { encode_ns: 0, decode_ns: 0, rounds: 1 },
+    }
+    let rt = RunTimes { load_ns: 0, mel_ns: 0, encode_ns: 0, decode_ns: 0, total_ns: 0 }
+
+    let txt = std.text.from_utf8(text_words_out(v, tr))?
+    assert txt.contains("[0.40 --> 0.95] \"hi\"")
+    assert txt.contains("[1.00 --> 1.50] world")
+
+    let srt = std.text.from_utf8(srt_words_out(v, tr))?
+    assert srt.contains("1\n00:00:00,400 --> 00:00:00,950\n\"hi\"")
+    assert srt.contains("2\n00:00:01,000 --> 00:00:01,500\nworld")
+
+    let js = std.text.from_utf8(json_words_out(v, tr, rt))?
+    assert js.contains("\"words\": [{\"word\": \"\\\"hi\\\"\", \"start\": 0.40, \"end\": 0.95")
+    assert js.contains("\"word\": \"world\", \"start\": 1.00, \"end\": 1.50")
+}

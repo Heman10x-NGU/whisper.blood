@@ -51,3 +51,51 @@ pub fn DecAttnPipes.enc(p: DecAttnPipes, e: Enc, q: At, k: At, v: At, out: At, s
     e.tg_mem(1, groups.to_u64() * 34 * 8)?
     e.dispatch([n_heads, n_rows, 1u32], [threads, 1u32, 1u32])?
 }
+
+/// Optional cross-attention pipeline that also captures raw alignment head logits.
+/// Opened only when `--word-timestamps` is enabled so default runs pay zero cost.
+@derive(Copy)
+pub struct DecAttnWeightPipe { priv attn: Pipe }
+
+pub fn DecAttnWeightPipe.open(g: Gpu, l: Lanes) -> DecAttnWeightPipe needs { GpuSys } fails { GpuError } {
+    DecAttnWeightPipe { attn: g.pipeline("dec_attn_weights", l.consts(false, false))? }
+}
+
+pub fn DecAttnWeightPipe.release(p: DecAttnWeightPipe) needs { GpuSys } { p.attn.release() }
+
+pub fn DecAttnWeightPipe.enc(
+    p: DecAttnWeightPipe,
+    e: Enc,
+    q: At,
+    k: At,
+    v: At,
+    out: At,
+    slots: At,
+    lens: At,
+    head_map: At,
+    weights_out: At,
+    n_heads: u32,
+    cap: u32,
+    slot_stride: u32,
+    n_rows: u32,
+    n_align: u32,
+    align_frames: u32,
+    threads: u32,
+) needs { GpuSys } fails { GpuError } {
+    if threads == 0 || threads > 1024 || threads % 32 != 0 { fail GpuError { message: "dec_attn_weights runs 32 to 1024 threads in steps of 32, got $threads" } }
+    if n_rows == 0 { fail GpuError { message: "dec_attn_weights: zero rows" } }
+    let groups = threads / 32
+    e.pipe(p.attn)?
+    e.buf(0, q.buf, q.off)?
+    e.buf(1, k.buf, k.off)?
+    e.buf(2, v.buf, v.off)?
+    e.buf(3, out.buf, out.off)?
+    e.params(4, [n_heads, cap, slot_stride, n_rows, n_align, align_frames])?
+    e.buf(5, slots.buf, slots.off)?
+    e.buf(6, lens.buf, lens.off)?
+    e.buf(7, head_map.buf, head_map.off)?
+    e.buf(8, weights_out.buf, weights_out.off)?
+    e.tg_mem(0, (cap.to_u64() * 4 + 15) / 16 * 16)?
+    e.tg_mem(1, groups.to_u64() * 34 * 8)?
+    e.dispatch([n_heads, n_rows, 1u32], [threads, 1u32, 1u32])?
+}

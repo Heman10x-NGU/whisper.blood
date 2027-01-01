@@ -1,0 +1,480 @@
+/// Word-level timestamps via cross-attention alignment heads and Dynamic Time Warping (DTW).
+/// Matches OpenAI Whisper's `whisper/timing.py` pipeline:
+///   1. Truncate raw scaled QK logits to valid audio frames (`n_frames / 2`, 20 ms each).
+///   2. Softmax over frames per (step, head).
+///   3. Z-score normalize over steps per (head, frame) with population std (`unbiased=False`).
+///   4. Apply a width-7 reflect-padded median filter along the frame axis.
+///   5. Average across the model's alignment heads and run DTW on `-matrix`.
+///   6. Group BPE subword tokens into words, apply DTW boundaries, and merge punctuations.
+namespace wb
+
+/// Width of the median filter along the time axis (OpenAI Whisper default).
+pub const MEDFILT_WIDTH: u64 = 7
+/// Sentinel in `head_map` meaning a head is not an alignment head in this layer.
+pub const ALIGN_SKIP: u32 = 4294967295u32
+
+/// One `(layer, head)` cross-attention alignment head.
+@derive(Copy)
+pub struct AlignHead { pub layer: u32, pub head: u32 }
+
+/// Alignment head layout for a model configuration.
+pub struct AlignSpec {
+    pub heads: Vec<AlignHead>
+    /// `layer_maps[l][h]` is the dense index `0..heads.len()-1` for alignment head `(l, h)`,
+    /// or `ALIGN_SKIP` when `(l, h)` is not recorded.
+    pub layer_maps: Vec<Vec<u32>>
+    /// True when decoder layer `l` contains at least one alignment head.
+    pub layer_has: Vec<bool>
+}
+
+/// One word with timestamps in 10 ms frames (same unit as `Segment.start` / `Segment.end`).
+pub struct Word {
+    pub start: u32
+    pub end: u32
+    pub tokens: Vec<u32>
+    pub prob: f32
+}
+
+/// Official OpenAI Whisper `_ALIGNMENT_HEADS` for English `.en` models; falls back to all heads
+/// in the upper half of decoder layers for any other architecture.
+pub fn AlignSpec.for_config(cfg: Config) -> AlignSpec {
+    let heads: Vec<AlignHead> = []
+    if cfg.n_text_layer == 4 && cfg.n_head == 6 {
+        // tiny.en (8 heads)
+        for pair in [[1u32, 0u32], [2, 0], [2, 5], [3, 0], [3, 1], [3, 2], [3, 3], [3, 4]] {
+            heads.push(AlignHead { layer: pair[0], head: pair[1] })
+        }
+    } else if cfg.n_text_layer == 6 && cfg.n_head == 8 {
+        // base.en (5 heads)
+        for pair in [[3u32, 3u32], [4, 7], [5, 1], [5, 5], [5, 7]] {
+            heads.push(AlignHead { layer: pair[0], head: pair[1] })
+        }
+    } else if cfg.n_text_layer == 12 && cfg.n_head == 12 {
+        // small.en (19 heads)
+        for pair in [
+            [6u32, 6u32], [7, 0], [7, 3], [7, 8], [8, 2], [8, 5], [8, 7],
+            [9, 0], [9, 4], [9, 8], [9, 10], [10, 0], [10, 1], [10, 2],
+            [10, 3], [10, 6], [10, 11], [11, 2], [11, 4],
+        ] {
+            heads.push(AlignHead { layer: pair[0], head: pair[1] })
+        }
+    } else if cfg.n_text_layer == 24 && cfg.n_head == 16 {
+        // medium.en (18 heads)
+        for pair in [
+            [11u32, 4u32], [14, 1], [14, 12], [14, 14], [15, 4], [16, 0],
+            [16, 4], [16, 9], [17, 12], [17, 14], [18, 7], [18, 10],
+            [18, 15], [20, 0], [20, 3], [20, 9], [20, 14], [21, 12],
+        ] {
+            heads.push(AlignHead { layer: pair[0], head: pair[1] })
+        }
+    } else {
+        let start_l = cfg.n_text_layer / 2
+        for l in start_l..cfg.n_text_layer {
+            for h in 0u32..cfg.n_head {
+                heads.push(AlignHead { layer: l, head: h })
+            }
+        }
+    }
+    let layer_maps: Vec<Vec<u32>> = []
+    let layer_has: Vec<bool> = []
+    for _l in 0u32..cfg.n_text_layer {
+        layer_maps.push(Vec.filled(cfg.n_head.to_u64(), ALIGN_SKIP))
+        layer_has.push(false)
+    }
+    for idx in 0u64..heads.len() {
+        let ah = heads[idx]
+        let l = ah.layer.to_u64()
+        let h = ah.head.to_u64()
+        layer_maps[l][h] = idx.to_u32()
+        layer_has[l] = true
+    }
+    AlignSpec { heads: heads, layer_maps: layer_maps, layer_has: layer_has }
+}
+
+/// Reflect index for `torch.nn.functional.pad(..., mode="reflect")` (edges are not repeated).
+priv fn reflect_idx(idx: i64, n: i64) -> u64 {
+    let x = idx
+    if x < 0 { x = -x }
+    if x >= n { x = 2 * (n - 1) - x }
+    if x < 0 { x = 0 }
+    if x >= n { x = n - 1 }
+    x.to_u64()
+}
+
+/// Odd-width median filter with reflect padding, matching `whisper.timing.median_filter`.
+pub fn median_filter_row(row: [f32], width: u64) -> Vec<f32> {
+    let n = row.len()
+    let pad = width / 2
+    if width <= 1 || n <= pad {
+        let copy: Vec<f32> = []
+        for x in row { copy.push(x) }
+        return copy
+    }
+    let out: Vec<f32> = Vec.with_capacity(n)
+    let win: Vec<f32> = Vec.filled(width, 0.0f32)
+    let ni = n.to_i64()
+    let pi = pad.to_i64()
+    for i in 0u64..n {
+        let ii = i.to_i64()
+        for k in 0u64..width {
+            let src = reflect_idx(ii + k.to_i64() - pi, ni)
+            let v = row[src]
+            // Insertion sort into `win[0..k]`
+            let pos = k
+            while pos > 0 && win[pos - 1] > v {
+                win[pos] = win[pos - 1]
+                pos -= 1
+            }
+            win[pos] = v
+        }
+        out.push(win[pad])
+    }
+    out
+}
+
+/// Dynamic Time Warping matching `whisper.timing.dtw_cpu` + `backtrace`.
+/// `cost_mat` is row-major `[n_rows][n_cols]`. Returns `jump_frames` of length `n_rows`, where
+/// `jump_frames[r]` is the first column index assigned to row `r` along the optimal warping path.
+pub fn dtw(cost_mat: [f32], n_rows: u64, n_cols: u64) -> Vec<u32> {
+    if n_rows == 0 || n_cols == 0 { return [] }
+    let w = n_cols + 1
+    let inf = std.f64.INFINITY
+    let cost: Vec<f64> = Vec.filled((n_rows + 1) * w, inf)
+    let trace: Vec<u8> = Vec.filled((n_rows + 1) * w, 0u8)
+    cost[0] = 0.0
+    for j in 1u64..(n_cols + 1) {
+        for i in 1u64..(n_rows + 1) {
+            let c0 = cost[(i - 1) * w + (j - 1)]
+            let c1 = cost[(i - 1) * w + j]
+            let c2 = cost[i * w + (j - 1)]
+            let best = c2
+            let dir: u8 = 2u8
+            if c0 < c1 && c0 < c2 {
+                best = c0
+                dir = 0u8
+            } else if c1 < c0 && c1 < c2 {
+                best = c1
+                dir = 1u8
+            }
+            cost[i * w + j] = cost_mat[(i - 1) * n_cols + (j - 1)].to_f64() + best
+            trace[i * w + j] = dir
+        }
+    }
+    for j in 0u64..w { trace[j] = 2u8 }
+    for i in 0u64..(n_rows + 1) { trace[i * w] = 1u8 }
+
+    // Backtrace from (n_rows, n_cols) to (0, 0). Since we walk backwards, the LAST time we visit
+    // row `r` during the reverse walk is the FIRST frame assigned to row `r` in forward order.
+    let jumps: Vec<u32> = Vec.filled(n_rows, 0u32)
+    let i = n_rows
+    let j = n_cols
+    while i > 0 || j > 0 {
+        if i > 0 && j > 0 { jumps[i - 1] = (j - 1).to_u32() }
+        let t = trace[i * w + j]
+        if t == 0u8 && i > 0 && j > 0 {
+            i -= 1
+            j -= 1
+        } else if t == 1u8 && i > 0 {
+            i -= 1
+        } else if j > 0 {
+            j -= 1
+        } else if i > 0 {
+            i -= 1
+        } else {
+            break
+        }
+    }
+    jumps
+}
+
+/// Runs OpenAI's cross-attention alignment pipeline over captured raw QK logits.
+/// `raw` is `[n_steps][n_heads][frame_stride]`. Only `0..n_frames` (20 ms encoder frames) are
+/// used for softmax, Z-score normalization over `0..n_steps`, width-7 median filtering, head
+/// averaging, and DTW over the selected `query_steps` rows.
+/// Returns `jump_frames` of length `query_steps.len()` in 20 ms encoder frames.
+pub fn align_scores(raw: [f32], n_steps: u64, n_heads: u64, frame_stride: u64, n_frames: u64, query_steps: [u64]) -> Vec<u32> {
+    let qn = query_steps.len()
+    if qn == 0 || n_steps == 0 || n_heads == 0 || n_frames == 0 { return [] }
+    let frames = if n_frames > frame_stride { frame_stride } else { n_frames }
+    let head_size = n_steps * frames
+    // `avg` accumulates the filtered, normalized weights across heads for `query_steps` only.
+    let avg: Vec<f32> = Vec.filled(qn * frames, 0.0f32)
+    let work: Vec<f32> = Vec.filled(head_size, 0.0f32)
+
+    for h in 0u64..n_heads {
+        // 1. Softmax over `0..frames` for each step `s`
+        for s in 0u64..n_steps {
+            let src_off = (s * n_heads + h) * frame_stride
+            let dst_off = s * frames
+            let mx = raw[src_off]
+            for f in 1u64..frames {
+                let v = raw[src_off + f]
+                if v > mx { mx = v }
+            }
+            let sum: f64 = 0.0
+            for f in 0u64..frames {
+                let e = std.f64.exp((raw[src_off + f] - mx).to_f64())
+                work[dst_off + f] = e.to_f32()
+                sum = sum + e
+            }
+            let inv = if sum > 0.0 { 1.0 / sum } else { 0.0 }
+            for f in 0u64..frames {
+                work[dst_off + f] = (work[dst_off + f].to_f64() * inv).to_f32()
+            }
+        }
+        // 2. Z-score normalize across steps `0..n_steps` for each frame `f` (`unbiased=False`)
+        let ns_f = n_steps.to_f64()
+        for f in 0u64..frames {
+            let mean: f64 = 0.0
+            for s in 0u64..n_steps { mean = mean + work[s * frames + f].to_f64() }
+            mean = mean / ns_f
+            let var: f64 = 0.0
+            for s in 0u64..n_steps {
+                let diff = work[s * frames + f].to_f64() - mean
+                var = var + diff * diff
+            }
+            let sd = std.f64.sqrt(var / ns_f)
+            if sd > 1e-12 {
+                let inv_sd = 1.0 / sd
+                for s in 0u64..n_steps {
+                    work[s * frames + f] = ((work[s * frames + f].to_f64() - mean) * inv_sd).to_f32()
+                }
+            } else {
+                for s in 0u64..n_steps { work[s * frames + f] = 0.0f32 }
+            }
+        }
+        // 3. Width-7 reflect median filter on each requested step row, accumulated into `avg`
+        for qi in 0u64..qn {
+            let s = query_steps[qi]
+            if s >= n_steps { continue }
+            let row = work.slice(s * frames, (s + 1) * frames)
+            let filt = median_filter_row(row, MEDFILT_WIDTH)
+            let ao = qi * frames
+            for f in 0u64..frames {
+                avg[ao + f] = avg[ao + f] + filt[f]
+            }
+        }
+    }
+
+    // 4. Negate mean across heads and run DTW
+    let neg_inv = -1.0f32 / n_heads.to_f32()
+    for idx in 0u64..(qn * frames) { avg[idx] = avg[idx] * neg_inv }
+    dtw(avg, qn, frames)
+}
+
+/// True if `b` is an ASCII punctuation byte (matching Python's `string.punctuation`).
+priv fn is_ascii_punct(b: u8) -> bool {
+    (b >= 33u8 && b <= 47u8)
+        || (b >= 58u8 && b <= 64u8)
+        || (b >= 91u8 && b <= 96u8)
+        || (b >= 123u8 && b <= 126u8)
+}
+
+/// True if all non-space bytes in `raw` are ASCII punctuation (like `subword.strip() in string.punctuation`).
+priv fn is_punct_token(raw: [u8]) -> bool {
+    let a: u64 = 0
+    let b = raw.len()
+    while a < b && raw[a] == 32u8 { a += 1 }
+    while b > a && raw[b - 1] == 32u8 { b -= 1 }
+    if b - a != 1 { return false }
+    is_ascii_punct(raw[a])
+}
+
+/// True if trimmed text matches OpenAI's default `prepend_punctuations` (`"'“¿([{-`).
+priv fn is_prepend_punct(raw: [u8]) -> bool {
+    let a: u64 = 0
+    let b = raw.len()
+    while a < b && raw[a] == 32u8 { a += 1 }
+    while b > a && raw[b - 1] == 32u8 { b -= 1 }
+    let n = b - a
+    if n == 1 {
+        let c = raw[a]
+        return c == 34u8 || c == 39u8 || c == 40u8 || c == 91u8 || c == 123u8 || c == 45u8
+    }
+    // UTF-8 `¿` (C2 BF) or `“` (E2 80 9C)
+    if n == 2 && raw[a] == 194u8 && raw[a + 1] == 191u8 { return true }
+    if n == 3 && raw[a] == 226u8 && raw[a + 1] == 128u8 && raw[a + 2] == 156u8 { return true }
+    false
+}
+
+/// True if raw text matches OpenAI's default `append_punctuations` (`"'.。,，!！?？:：”)]}、`).
+priv fn is_append_punct(raw: [u8]) -> bool {
+    let n = raw.len()
+    if n == 1 {
+        let c = raw[0]
+        return c == 34u8 || c == 39u8 || c == 46u8 || c == 44u8 || c == 33u8 || c == 63u8 || c == 58u8 || c == 41u8 || c == 93u8 || c == 125u8
+    }
+    // UTF-8 `”` (E2 80 9D)
+    if n == 3 && raw[0] == 226u8 && raw[1] == 128u8 && raw[2] == 157u8 { return true }
+    false
+}
+
+/// Internal intermediate word before punctuation merging (keeps leading spaces intact).
+priv struct RawWord {
+    bytes: Vec<u8>
+    tokens: Vec<u32>
+    prob_sum: f64
+    prob_cnt: u64
+    start: u32
+    end: u32
+}
+
+/// Groups a segment's text tokens into words using token-level DTW boundaries (in 10 ms frames),
+/// merges prepended/appended punctuations (matching `whisper.timing.merge_punctuations`), and
+/// clamps word times monotonically into `[seg_start, seg_end]`.
+pub fn group_words(
+    v: Vocab,
+    tokens: [u32],
+    probs: [f32],
+    tok_starts: [u32],
+    tok_ends: [u32],
+    seg_start: u32,
+    seg_end: u32,
+) -> Vec<Word> {
+    let n = tokens.len()
+    if n == 0 { return [] }
+    // 1. Group UTF-8 continuation bytes and space/punctuation boundaries into raw words
+    let groups: Vec<RawWord> = []
+    for i in 0u64..n {
+        let id = tokens[i]
+        let tb: Vec<u8> = []
+        v.push_token(id, mut tb)
+        if tb.len() == 0 { continue }
+        let p = if i < probs.len() { probs[i].to_f64() } else { 0.0 }
+        let ts = if i < tok_starts.len() { tok_starts[i] } else { seg_start }
+        let te = if i < tok_ends.len() { tok_ends[i] } else { ts }
+        let is_cont = (tb[0] & 192u8) == 128u8
+        let starts_new = groups.len() == 0 || (!is_cont && (tb[0] == 32u8 || is_punct_token(tb)))
+        if starts_new {
+            groups.push(RawWord { bytes: tb, tokens: [id], prob_sum: p, prob_cnt: 1, start: ts, end: te })
+        } else {
+            let last = groups.len() - 1
+            for b in tb { groups[last].bytes.push(b) }
+            groups[last].tokens.push(id)
+            groups[last].prob_sum = groups[last].prob_sum + p
+            groups[last].prob_cnt = groups[last].prob_cnt + 1
+            groups[last].end = te
+        }
+    }
+    if groups.len() == 0 { return [] }
+
+    // 2. Merge prepended punctuations onto the following word (keeps following word's timing)
+    if groups.len() >= 2 {
+        let j = groups.len() - 1
+        let ii: i64 = (groups.len() - 2).to_i64()
+        while ii >= 0 {
+            let i = ii.to_u64()
+            let prev = groups[i].bytes.clone()
+            if prev.len() > 0 && prev[0] == 32u8 && is_prepend_punct(prev) {
+                let merged_b: Vec<u8> = []
+                for b in prev { merged_b.push(b) }
+                for b in groups[j].bytes.clone() { merged_b.push(b) }
+                let merged_t: Vec<u32> = []
+                for t in groups[i].tokens.clone() { merged_t.push(t) }
+                for t in groups[j].tokens.clone() { merged_t.push(t) }
+                let ps = groups[i].prob_sum
+                let pc = groups[i].prob_cnt
+                groups[j].bytes = merged_b
+                groups[j].tokens = merged_t
+                groups[j].prob_sum = groups[j].prob_sum + ps
+                groups[j].prob_cnt = groups[j].prob_cnt + pc
+                groups[i].bytes = []
+                groups[i].tokens = []
+            } else {
+                j = i
+            }
+            ii -= 1
+        }
+    }
+
+    // 3. Merge appended punctuations onto the preceding word (keeps preceding word's timing)
+    if groups.len() >= 2 {
+        let i: u64 = 0
+        for j in 1u64..groups.len() {
+            let prev_len = groups[i].bytes.len()
+            let prev_ends_space = prev_len > 0 && groups[i].bytes[prev_len - 1] == 32u8
+            let cur = groups[j].bytes.clone()
+            if prev_len > 0 && !prev_ends_space && cur.len() > 0 && is_append_punct(cur) {
+                let cur_t = groups[j].tokens.clone()
+                let ps = groups[j].prob_sum
+                let pc = groups[j].prob_cnt
+                for b in cur { groups[i].bytes.push(b) }
+                for t in cur_t { groups[i].tokens.push(t) }
+                groups[i].prob_sum = groups[i].prob_sum + ps
+                groups[i].prob_cnt = groups[i].prob_cnt + pc
+                groups[j].bytes = []
+                groups[j].tokens = []
+            } else if cur.len() > 0 {
+                i = j
+            }
+        }
+    }
+
+    // 4. Emit non-empty words with clamped, monotonic [start, end] in [seg_start, seg_end]
+    let out: Vec<Word> = []
+    let cursor = seg_start
+    let hi = if seg_end >= seg_start { seg_end } else { seg_start }
+    for g in groups {
+        if g.tokens.len() == 0 { continue }
+        // Trim pure-whitespace entries
+        let has_non_space = false
+        for b in g.bytes { if b != 32u8 { has_non_space = true } }
+        if !has_non_space { continue }
+        let s = g.start
+        if s < cursor { s = cursor }
+        if s > hi { s = hi }
+        let e = g.end
+        if e < s { e = s }
+        if e > hi { e = hi }
+        cursor = e
+        let prob = if g.prob_cnt > 0 { (g.prob_sum / g.prob_cnt.to_f64()).to_f32() } else { 0.0f32 }
+        out.push(Word { start: s, end: e, tokens: g.tokens.clone(), prob: prob })
+    }
+    out
+}
+
+/// Aligns every text token in a decoded window (`tokens` may contain timestamp tokens) and returns
+/// parallel `(token_starts, token_ends)` in 10 ms file frames, one per text token (`t < EOT`).
+/// `step_offset` is 0 for `Decoder.greedy` (step `i` predicts `tokens[i]`) and 1 for `Decoder.chain`
+/// (step 0 predicts NO_TIMESTAMPS, step `i + 1` predicts `tokens[i]`).
+pub fn align_window_tokens(
+    raw: [f32],
+    n_steps: u64,
+    n_heads: u64,
+    frame_stride: u64,
+    first_frame: u32,
+    n_frames: u32,
+    tokens: [u32],
+    step_offset: u64,
+) -> (Vec<u32>, Vec<u32>) {
+    let query_steps: Vec<u64> = []
+    let last_text_idx: u64 = 0
+    let has_text = false
+    for i in 0u64..tokens.len() {
+        if tokens[i] < EOT {
+            query_steps.push(i + step_offset)
+            last_text_idx = i
+            has_text = true
+        }
+    }
+    if !has_text || n_steps == 0 || n_heads == 0 { return ([], []) }
+    // Add the boundary step after the last text token (predicts closing timestamp or EOT)
+    let end_step = last_text_idx + step_offset + 1
+    let clamped_end = if end_step < n_steps { end_step } else { n_steps - 1 }
+    query_steps.push(clamped_end)
+
+    let audio_frames = (n_frames / 2).to_u64()
+    if audio_frames == 0 {
+        let zeros = Vec.filled(query_steps.len() - 1, first_frame)
+        return (zeros.clone(), zeros)
+    }
+    let jumps = align_scores(raw, n_steps, n_heads, frame_stride, audio_frames, query_steps)
+    let m = query_steps.len() - 1
+    let starts: Vec<u32> = Vec.with_capacity(m)
+    let ends: Vec<u32> = Vec.with_capacity(m)
+    for k in 0u64..m {
+        starts.push(first_frame + jumps[k] * 2)
+        ends.push(first_frame + jumps[k + 1] * 2)
+    }
+    (starts, ends)
+}

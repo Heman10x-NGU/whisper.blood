@@ -1,13 +1,13 @@
 /// Command line entry.
 ///   whisper_blood selfcheck
 ///   whisper_blood info MODEL
-///   whisper_blood transcribe MODEL AUDIO.wav [--srt | --json] [--lanes N | --chunks | --trim] [--stats]
+///   whisper_blood transcribe MODEL AUDIO.wav [--srt | --json] [--word-timestamps] [--lanes N | --chunks | --trim] [--stats]
 ///   whisper_blood serve MODEL [--trim]
 /// `--trim` shortens the encoder context to each chunk. It needs weights fine-tuned for that (FUTO
 /// ACFT, converted with `tests/acft2ggml.py`); stock Whisper weights lose accuracy with it.
 namespace wb
 
-priv const USAGE: str = "usage: whisper_blood selfcheck | info MODEL | transcribe MODEL AUDIO.wav [--srt | --json] [--lanes N | --chunks | --trim] [--stats] | serve MODEL [--trim]"
+priv const USAGE: str = "usage: whisper_blood selfcheck | info MODEL | transcribe MODEL AUDIO.wav [--srt | --json] [--word-timestamps] [--lanes N | --chunks | --trim] [--stats] | serve MODEL [--trim]"
 
 priv fn out_bytes(bytes: [u8]) needs { std.sys.Stdio } fails { GpuError } {
     try { std.sys.Stdio.write_out(bytes)? } catch {
@@ -24,6 +24,7 @@ priv fn transcribe(args: [str]) needs { GpuSys, std.sys.Stdio } fails { GpuError
     let stats = false
     let chunked = false
     let trim = false
+    let word_timestamps = false
     let i: u64 = 3
     while i < args.len() {
         let a = args[i]
@@ -32,6 +33,8 @@ priv fn transcribe(args: [str]) needs { GpuSys, std.sys.Stdio } fails { GpuError
             format = if a == "--srt" { "srt" } else { "json" }
         } else if a == "--stats" {
             stats = true
+        } else if a == "--word-timestamps" {
+            word_timestamps = true
         } else if a == "--chunks" {
             chunked = true
         } else if a == "--trim" {
@@ -69,12 +72,18 @@ priv fn transcribe(args: [str]) needs { GpuSys, std.sys.Stdio } fails { GpuError
         let batch = (if chunks.len() < most { chunks.len() } else { most }).to_u32()
         let en = Encoder.open(g, m, l, if batch == 0 { 1u32 } else { batch })?
         let dc = Decoder.open_batch(g, m, l, en, MAX_BATCH)?
-        run_chunks(g, m, mel, en, dc, chunks)?
+        if word_timestamps { dc.enable_align(g, m, l)? }
+        let out_tr = run_chunks(g, m, mel, en, dc, chunks)?
+        dc.release_align()
+        out_tr
     } else {
         let cuts = plan_cuts(mel.energy, max_lanes)
         let en = Encoder.open(g, m, l, (cuts.len() - 1).to_u32())?
         let dc = Decoder.open(g, m, l, en)?
-        run_lanes(g, m, mel, en, dc, cuts)?
+        if word_timestamps { dc.enable_align(g, m, l)? }
+        let out_tr = run_lanes(g, m, mel, en, dc, cuts)?
+        dc.release_align()
+        out_tr
     }
     let t3 = std.perf.now_ns()
     let rt = RunTimes { load_ns: t1 - t0, mel_ns: t2 - t1, encode_ns: tr.times.encode_ns, decode_ns: tr.times.decode_ns, total_ns: t3 - t0 }
@@ -84,9 +93,9 @@ priv fn transcribe(args: [str]) needs { GpuSys, std.sys.Stdio } fails { GpuError
         }
     }
     match format {
-        "srt" => out_bytes(srt_out(m.vocab, tr))?
-        "json" => out_bytes(json_out(tr, rt))?
-        _ => out_bytes(text_out(m.vocab, tr))?
+        "srt" => out_bytes(if word_timestamps { srt_words_out(m.vocab, tr) } else { srt_out(m.vocab, tr) })?
+        "json" => out_bytes(if word_timestamps { json_words_out(m.vocab, tr, rt) } else { json_out(tr, rt) })?
+        _ => out_bytes(if word_timestamps { text_words_out(m.vocab, tr) } else { text_out(m.vocab, tr) })?
     }
     if stats { std.sys.Stdio.eprintln(stats_text(tr, rt)) }
 }
