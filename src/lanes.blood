@@ -5,8 +5,8 @@ namespace wb
 /// One decoded window, as in the reference's `windows` list.
 pub struct Window { pub lane: u32, pub first_frame: u32, pub n_frames: u32, pub tokens: Vec<u32>, pub avg_logprob: f32, pub no_speech: f32, pub hit_limit: bool }
 
-/// One output segment: start and end in 10 ms frames, and its text tokens.
-pub struct Segment { pub start: u32, pub end: u32, pub tokens: Vec<u32> }
+/// One output segment: start and end in 10 ms frames, its text tokens, and optional word timings.
+pub struct Segment { pub start: u32, pub end: u32, pub tokens: Vec<u32>, pub words: Vec<Word> }
 
 /// One section of the recording and its segments.
 pub struct Lane { pub id: u32, pub seek: u32, pub end: u32, pub segments: Vec<Segment> }
@@ -74,7 +74,7 @@ pub fn apply_window(mut lane: Lane, size: u32, tokens: [u32], avg: f32, no_speec
         for b in ends {
             let start = t0 + (tokens[a] - TS_BEGIN) * 2
             let end = t0 + (tokens[b - 1] - TS_BEGIN) * 2
-            lane.segments.push(Segment { start: start, end: end, tokens: text_of(tokens, a, b) })
+            lane.segments.push(Segment { start: start, end: end, tokens: text_of(tokens, a, b), words: [] })
             a = b
         }
         if single_end {
@@ -92,7 +92,7 @@ pub fn apply_window(mut lane: Lane, size: u32, tokens: [u32], avg: f32, no_speec
             .Some(x) => if x != TS_BEGIN { (x - TS_BEGIN) * 2 } else { size }
             .None => size
         }
-        lane.segments.push(Segment { start: t0, end: t0 + dur, tokens: text_of(tokens, 0, n) })
+        lane.segments.push(Segment { start: t0, end: t0 + dur, tokens: text_of(tokens, 0, n), words: [] })
         lane.seek = lane.seek + size
     }
 }
@@ -133,8 +133,36 @@ pub fn run_lanes(g: Gpu, m: Model, mel: Mel, en: Encoder, dc: Decoder, cuts: [u3
         for j in 0u64..live.len() {
             let i = live[j]
             let r = res[j]
-            windows.push(Window { lane: lanes[i].id, first_frame: lanes[i].seek, n_frames: spans[j], tokens: r.tokens.clone(), avg_logprob: r.avg_logprob, no_speech: r.no_speech, hit_limit: r.hit_limit })
+            let win_start = lanes[i].seek
+            let seg_before = lanes[i].segments.len()
+            windows.push(Window { lane: lanes[i].id, first_frame: win_start, n_frames: spans[j], tokens: r.tokens.clone(), avg_logprob: r.avg_logprob, no_speech: r.no_speech, hit_limit: r.hit_limit })
             apply_window(mut lanes[i], spans[j], r.tokens, r.avg_logprob, r.no_speech)
+            if r.align_steps > 0 && lanes[i].segments.len() > seg_before {
+                let (t_starts, t_ends) = align_window_tokens(r.align_weights, r.align_steps.to_u64(), r.align_heads.to_u64(), r.align_stride.to_u64(), win_start, spans[j], r.tokens, 0)
+                let text_probs: Vec<f32> = []
+                for k in 0u64..r.tokens.len() {
+                    if r.tokens[k] < EOT {
+                        text_probs.push(if k < r.token_probs.len() { r.token_probs[k] } else { 0.0f32 })
+                    }
+                }
+                let off: u64 = 0
+                for si in seg_before..lanes[i].segments.len() {
+                    let stoks = lanes[i].segments[si].tokens.clone()
+                    let m_tok = stoks.len()
+                    if off + m_tok <= t_starts.len() {
+                        lanes[i].segments[si].words = group_words(
+                            m.vocab,
+                            stoks,
+                            text_probs.slice(off, off + m_tok),
+                            t_starts.slice(off, off + m_tok),
+                            t_ends.slice(off, off + m_tok),
+                            lanes[i].segments[si].start,
+                            lanes[i].segments[si].end,
+                        )
+                    }
+                    off += m_tok
+                }
+            }
         }
     }
     Transcript { windows: windows, lanes: lanes, times: times }

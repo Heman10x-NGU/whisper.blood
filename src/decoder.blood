@@ -18,9 +18,18 @@ pub struct Row { pub slot: u32, pub token: u32, pub pos: u32, pub ranges: [u32; 
 @derive(Copy)
 pub struct Pick { pub token: u32, pub logprob: f32, pub no_speech: f32 }
 
+/// Optional cross-attention alignment capture state; allocated only when `--word-timestamps` is enabled.
+pub struct AlignCapture {
+    priv pipe: DecAttnWeightPipe
+    pub spec: AlignSpec
+    priv layer_maps: Vec<Option<Buf>>
+    priv buf: Buf
+}
+
 pub struct Decoder {
     pub cfg: Config
     pub n_slots: u32
+    priv max_batch: u32
     /// Logits [rows of the last step][51864].
     pub logits: Buf
     priv kc: Buf
@@ -51,6 +60,7 @@ pub struct Decoder {
     priv mm: DecMatmulPipes
     priv attn: DecAttnPipes
     priv ops: OpsPipes
+    pub align: Option<AlignCapture>
 }
 
 priv fn z(b: Buf) -> At { At { buf: b, off: 0 } }
@@ -76,6 +86,7 @@ pub fn Decoder.open_batch(g: Gpu, m: Model, l: Lanes, en: Encoder, batch: u32) -
     Decoder {
         cfg: c,
         n_slots: en.n_slots,
+        max_batch: batch,
         logits: g.buffer(rows * N_VOCAB.to_u64() * 4)?,
         kc: en.kc,
         vc: en.vc,
@@ -105,12 +116,48 @@ pub fn Decoder.open_batch(g: Gpu, m: Model, l: Lanes, en: Encoder, batch: u32) -
         mm: DecMatmulPipes.open(g, l)?,
         attn: DecAttnPipes.open(g, l)?,
         ops: OpsPipes.open(g, l)?,
+        align: .None,
+    }
+}
+
+/// Enables opt-in cross-attention logit capture for `--word-timestamps`.
+/// Default runs never call this, keeping zero pipeline and buffer overhead.
+pub fn Decoder.enable_align(mut dc: Decoder, g: Gpu, m: Model, l: Lanes) needs { GpuSys } fails { GpuError } {
+    let spec = AlignSpec.for_config(m.cfg)
+    let n_align = spec.heads.len()
+    if n_align == 0 { return }
+    let pipe = DecAttnWeightPipe.open(g, l)?
+    let maps: Vec<Option<Buf>> = []
+    for layer in 0u64..m.dec.len() {
+        if spec.layer_has[layer] {
+            let hb: Vec<u8> = []
+            for v in spec.layer_maps[layer] { hb.push_u32_le(v) }
+            let buf = g.buffer(hb.len())?
+            buf.write(0, hb)?
+            maps.push(.Some(buf))
+        } else {
+            maps.push(.None)
+        }
+    }
+    let steps_per_cb = if dc.max_batch > MAX_ROWS { CHAIN.to_u64() } else { 1u64 }
+    let wbuf = g.buffer(steps_per_cb * dc.max_batch.to_u64() * n_align * CROSS_CAP.to_u64() * 4)?
+    dc.align = .Some(AlignCapture { pipe: pipe, spec: spec, layer_maps: maps, buf: wbuf })
+}
+
+/// Releases GPU buffers and pipeline allocated by `Decoder.enable_align`.
+pub fn Decoder.release_align(dc: Decoder) needs { GpuSys } {
+    if dc.align is .Some(ac) {
+        ac.pipe.release()
+        ac.buf.release()
+        for entry in ac.layer_maps {
+            if entry is .Some(b) { b.release() }
+        }
     }
 }
 
 /// Every decoder block for `b` rows: hidden states in `h` and `y` in, final LayerNorm in `y` out.
 /// `slots`, `pos`, `lens` (self cache), and `full` (cross cache) hold one u32 per row.
-priv fn Decoder.layers(dc: Decoder, e: Enc, m: Model, b: u32, slots: At, pos: At, lens: At, full: At) needs { GpuSys } fails { GpuError } {
+priv fn Decoder.layers(dc: Decoder, e: Enc, m: Model, b: u32, slots: At, pos: At, lens: At, full: At, align_off: u64) needs { GpuSys } fails { GpuError } {
     let w = m.weights
     let d = dc.cfg.d
     let hh = dc.cfg.n_head
@@ -140,7 +187,16 @@ priv fn Decoder.layers(dc: Decoder, e: Enc, m: Model, b: u32, slots: At, pos: At
         e.barrier()?
         let kc = At { buf: dc.kc, off: l * cross_layer }
         let vc = At { buf: dc.vc, off: l * cross_layer }
-        dc.attn.enc(e, z(dc.q), kc, vc, z(dc.att), slots, full, hh, CROSS_CAP, dc.cross_stride, b, CROSS_THREADS)?
+        let recorded = false
+        if dc.align is .Some(ac) {
+            if ac.layer_maps[l] is .Some(hmap) {
+                ac.pipe.enc(e, z(dc.q), kc, vc, z(dc.att), slots, full, z(hmap), At { buf: ac.buf, off: align_off }, hh, CROSS_CAP, dc.cross_stride, b, ac.spec.heads.len().to_u32(), CROSS_CAP, CROSS_THREADS)?
+                recorded = true
+            }
+        }
+        if !recorded {
+            dc.attn.enc(e, z(dc.q), kc, vc, z(dc.att), slots, full, hh, CROSS_CAP, dc.cross_stride, b, CROSS_THREADS)?
+        }
         e.barrier()?
         dc.mm.enc(e, w, c.out, z(dc.att), z(dc.o), b, false)?
         e.barrier()?
@@ -189,7 +245,7 @@ pub fn Decoder.step(dc: Decoder, g: Gpu, m: Model, rows: [Row], want_no_speech: 
     e.barrier()?
     dc.ops.enc_add_ln(e, z(dc.a), z(dc.b), w, m.dec[0].self_attn.ln, z(dc.h), z(dc.y), b, d, b)?
     e.barrier()?
-    dc.layers(e, m, b, z(dc.slots), z(dc.pos), z(dc.lens), z(dc.full))?
+    dc.layers(e, m, b, z(dc.slots), z(dc.pos), z(dc.lens), z(dc.full), 0)?
     dc.mm.enc(e, w, m.embed, z(dc.y), z(dc.logits), b, false)?
     e.barrier()?
     dc.ops.enc_pick(e, z(dc.logits), z(dc.ranges), z(dc.mask), z(dc.out), N_VOCAB, b, want_no_speech)?
@@ -208,8 +264,27 @@ pub fn Decoder.step(dc: Decoder, g: Gpu, m: Model, rows: [Row], want_no_speech: 
     picks
 }
 
-/// The greedy result of one window.
-pub struct Decoded { pub tokens: Vec<u32>, pub avg_logprob: f32, pub no_speech: f32, pub hit_limit: bool }
+/// The greedy result of one window. `token_probs` and `align_*` stay empty unless alignment
+/// capture was enabled via `Decoder.enable_align`.
+pub struct Decoded {
+    pub tokens: Vec<u32>
+    pub token_probs: Vec<f32>
+    pub avg_logprob: f32
+    pub no_speech: f32
+    pub hit_limit: bool
+    pub align_weights: Vec<f32>
+    pub align_steps: u32
+    pub align_heads: u32
+    pub align_stride: u32
+}
+
+/// Appends one row's `[n_align][align_frames]` f32 slice from `raw_bytes` at `row_idx` to `dst`.
+priv fn append_align_row(raw_bytes: [u8], row_idx: u64, row_floats: u64, mut dst: Vec<f32>) {
+    let base = row_idx * row_floats * 4
+    for k in 0u64..row_floats {
+        dst.push(std.f32.from_bits(std.bytes.load_u32_le(raw_bytes, base + k * 4)))
+    }
+}
 
 /// Greedy decoding of every slot in `slots` together, each from the start token, until each row
 /// samples the end token or 224 tokens. Results follow the order of `slots`. `step_ns` gets the
@@ -217,14 +292,20 @@ pub struct Decoded { pub tokens: Vec<u32>, pub avg_logprob: f32, pub no_speech: 
 pub fn Decoder.greedy(dc: Decoder, g: Gpu, m: Model, slots: [u32], mut step_ns: Vec<u64>) -> Vec<Decoded> needs { GpuSys } fails { GpuError } {
     let n = slots.len()
     let toks: Vec<Vec<u32>> = []
+    let tprobs: Vec<Vec<f32>> = []
     let sums: Vec<f64> = []
     let ns: Vec<f32> = []
     let done: Vec<bool> = []
+    let w_acc: Vec<Vec<f32>> = []
+    let w_steps: Vec<u32> = []
     for _i in 0u64..n {
         toks.push([])
+        tprobs.push([])
         sums.push(0.0)
         ns.push(0.0)
         done.push(false)
+        w_acc.push([])
+        w_steps.push(0u32)
     }
     let active = n
     let step: u32 = 0
@@ -242,6 +323,16 @@ pub fn Decoder.greedy(dc: Decoder, g: Gpu, m: Model, slots: [u32], mut step_ns: 
         let picks = dc.step(g, m, rows, step == 0)?
         let t1 = std.perf.now_ns()
         if active == n { step_ns.push(t1 - t0) }
+        if dc.align is .Some(ac) {
+            let row_floats = ac.spec.heads.len() * CROSS_CAP.to_u64()
+            let raw_w: Vec<u8> = Vec.filled(which.len() * row_floats * 4, 0u8)
+            ac.buf.read(0, mut raw_w)?
+            for j in 0u64..which.len() {
+                let i = which[j]
+                append_align_row(raw_w, j, row_floats, mut w_acc[i])
+                w_steps[i] = w_steps[i] + 1
+            }
+        }
         for j in 0u64..which.len() {
             let i = which[j]
             let p = picks[j]
@@ -252,6 +343,7 @@ pub fn Decoder.greedy(dc: Decoder, g: Gpu, m: Model, slots: [u32], mut step_ns: 
                 active -= 1
             } else {
                 toks[i].push(p.token)
+                if dc.align is .Some(_) { tprobs[i].push(std.f32.exp(p.logprob)) }
                 if toks[i].len() == SAMPLE_LEN.to_u64() {
                     done[i] = true
                     active -= 1
@@ -260,10 +352,22 @@ pub fn Decoder.greedy(dc: Decoder, g: Gpu, m: Model, slots: [u32], mut step_ns: 
         }
         step += 1
     }
+    let n_ah: u32 = match dc.align { .Some(ac) => ac.spec.heads.len().to_u32(), .None => 0u32 }
+    let stride: u32 = if n_ah > 0 { CROSS_CAP } else { 0u32 }
     let out: Vec<Decoded> = []
     for i in 0u64..n {
         let k = toks[i].len()
-        out.push(Decoded { tokens: toks[i].clone(), avg_logprob: avg_logprob(sums[i], k), no_speech: ns[i], hit_limit: k == SAMPLE_LEN.to_u64() })
+        out.push(Decoded {
+            tokens: toks[i].clone(),
+            token_probs: tprobs[i].clone(),
+            avg_logprob: avg_logprob(sums[i], k),
+            no_speech: ns[i],
+            hit_limit: k == SAMPLE_LEN.to_u64(),
+            align_weights: w_acc[i].clone(),
+            align_steps: w_steps[i],
+            align_heads: n_ah,
+            align_stride: stride,
+        })
     }
     out
 }
@@ -305,15 +409,20 @@ pub fn Decoder.chain(dc: Decoder, g: Gpu, m: Model, slots: [u32], ctx: [u32]) ->
     let d = dc.cfg.d
 
     let toks: Vec<Vec<u32>> = []
+    let tprobs: Vec<Vec<f32>> = []
     let sums: Vec<f64> = []
     let ns: Vec<f32> = []
     let done: Vec<bool> = []
-    for _i in 0u64..n { toks.push([]); sums.push(0.0); ns.push(0.0); done.push(false) }
+    let w_acc: Vec<Vec<f32>> = []
+    let w_steps: Vec<u32> = []
+    for _i in 0u64..n { toks.push([]); tprobs.push([]); sums.push(0.0); ns.push(0.0); done.push(false); w_acc.push([]); w_steps.push(0u32) }
+    let n_ah: u64 = match dc.align { .Some(ac) => ac.spec.heads.len(), .None => 0u64 }
+    let max_in_flight = if n_ah > 0 { 1u64 } else { IN_FLIGHT }
     let flights: Vec<Flight> = []
     let head: u64 = 0
     let step: u32 = 0
     while true {
-        while flights.len() - head < IN_FLIGHT && step < steps {
+        while flights.len() - head < max_in_flight && step < steps {
             let rows: Vec<u64> = []
             for i in 0u64..n { if !done[i] { rows.push(i) } }
             if rows.len() == 0 { break }
@@ -330,11 +439,12 @@ pub fn Decoder.chain(dc: Decoder, g: Gpu, m: Model, slots: [u32], ctx: [u32]) ->
             for s in step..(step + k) {
                 let line = s.to_u64() * LINE
                 let input = if s == 0 { z(start) } else if s == 1 { At { buf: start, off: LINE } } else { z(tok) }
+                let a_off = (s - step).to_u64() * b.to_u64() * n_ah * CROSS_CAP.to_u64() * 4
                 dc.ops.enc_embed_slot(e, input, At { buf: pos, off: line }, sl, w, m.embed, m.dec_pos, z(dc.a), z(dc.b), b)?
                 e.barrier()?
                 dc.ops.enc_add_ln(e, z(dc.a), z(dc.b), w, m.dec[0].self_attn.ln, z(dc.h), z(dc.y), b, d, b)?
                 e.barrier()?
-                dc.layers(e, m, b, sl, At { buf: pos, off: line }, At { buf: lens, off: line }, At { buf: cring, off: at })?
+                dc.layers(e, m, b, sl, At { buf: pos, off: line }, At { buf: lens, off: line }, At { buf: cring, off: at }, a_off)?
                 dc.mm.enc(e, w, m.embed, z(dc.y), z(dc.logits), b, false)?
                 e.barrier()?
                 if s == 0 {
@@ -352,28 +462,62 @@ pub fn Decoder.chain(dc: Decoder, g: Gpu, m: Model, slots: [u32], ctx: [u32]) ->
         let f = flights[head]
         head += 1
         let _span = f.enc.wait()?
+        let row_floats = n_ah * CROSS_CAP.to_u64()
+        let step_bytes = f.rows.len() * row_floats * 4
+        let raw_w: Vec<u8> = if n_ah > 0 { Vec.filled(f.n.to_u64() * step_bytes, 0u8) } else { [] }
+        if dc.align is .Some(ac) { ac.buf.read(0, mut raw_w)? }
         for s in f.first..(f.first + f.n) {
+            let s_local = (s - f.first).to_u64()
             let raw: Vec<u8> = Vec.filled(if s == 0 { f.rows.len() * 16 } else { LINE * 4 }, 0u8)
             if s == 0 {
                 dc.out.read(0, mut raw)?
-                for j in 0u64..f.rows.len() { ns[f.rows[j]] = std.f32.from_bits(std.bytes.load_u32_le(raw, 16 * j + 8)) }
+                for j in 0u64..f.rows.len() {
+                    let i = f.rows[j]
+                    ns[i] = std.f32.from_bits(std.bytes.load_u32_le(raw, 16 * j + 8))
+                    if n_ah > 0 {
+                        append_align_row(raw_w, s_local * f.rows.len() + j, row_floats, mut w_acc[i])
+                        w_steps[i] = w_steps[i] + 1
+                    }
+                }
                 continue
             }
             log.read(s.to_u64() * LINE * 4, mut raw)?
-            for i in f.rows {
+            for j in 0u64..f.rows.len() {
+                let i = f.rows[j]
                 if done[i] { continue }
+                if n_ah > 0 {
+                    append_align_row(raw_w, s_local * f.rows.len() + j, row_floats, mut w_acc[i])
+                    w_steps[i] = w_steps[i] + 1
+                }
                 let at = 16 * slots[i].to_u64()
                 let t = std.bytes.load_u32_le(raw, at)
-                sums[i] = sums[i] + std.f32.from_bits(std.bytes.load_u32_le(raw, at + 4)).to_f64()
-                if t == EOT { done[i] = true } else { toks[i].push(t) }
+                let lp = std.f32.from_bits(std.bytes.load_u32_le(raw, at + 4))
+                sums[i] = sums[i] + lp.to_f64()
+                if t == EOT {
+                    done[i] = true
+                } else {
+                    toks[i].push(t)
+                    if n_ah > 0 { tprobs[i].push(std.f32.exp(lp)) }
+                }
             }
         }
     }
     // The loop ends only after every command buffer was waited for.
     for x in [pos, lens, start, tok, log, sring, cring] { x.release() }
+    let stride: u32 = if n_ah > 0 { CROSS_CAP } else { 0u32 }
     let out: Vec<Decoded> = []
     for i in 0u64..n {
-        out.push(Decoded { tokens: toks[i].clone(), avg_logprob: avg_logprob(sums[i], toks[i].len()), no_speech: ns[i], hit_limit: !done[i] })
+        out.push(Decoded {
+            tokens: toks[i].clone(),
+            token_probs: tprobs[i].clone(),
+            avg_logprob: avg_logprob(sums[i], toks[i].len()),
+            no_speech: ns[i],
+            hit_limit: !done[i],
+            align_weights: w_acc[i].clone(),
+            align_steps: w_steps[i],
+            align_heads: n_ah.to_u32(),
+            align_stride: stride,
+        })
     }
     out
 }
